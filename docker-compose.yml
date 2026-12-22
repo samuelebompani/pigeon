@@ -1,18 +1,38 @@
-version: "3.9"
+name: pigeon
 
 services:
   db:
-    image: postgres:15
-    container_name: pigeon-db
-    restart: always
+    image: postgres:16-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: pigeon_dev
+      POSTGRES_USER: pigeon
+      POSTGRES_PASSWORD: pigeon
+      POSTGRES_DB: pigeon
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
-      - pigeon_db_data:/var/lib/postgresql/data
+      - pigeon_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pigeon -d pigeon"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgres://pigeon:pigeon@db:5432/pigeon
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-please-32chars}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
-  pigeon_db_data:
+  pigeon_pgdata:

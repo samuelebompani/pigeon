@@ -1,0 +1,576 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import {
+  hungerBand,
+  normalisePigeonStyle,
+  PIGEON_ACCESSORY_ZONES,
+  PIGEON_COLORS,
+  PIGEON_EYE_COLORS,
+  PIGEON_FOODS,
+  type ChatState,
+  type PigeonAction,
+  type PigeonAnimation,
+  type PigeonState,
+  type PigeonStyle,
+} from '@pigeon/shared';
+import { Screen } from '../../../src/components/Screen';
+import { Pip } from '../../../src/components/Pip';
+import { Button } from '../../../src/components/Button';
+import { HungerBar } from '../../../src/components/HungerBar';
+import { Avatar } from '../../../src/components/Avatar';
+import { api } from '../../../src/api';
+import { useErrorText, useI18n } from '../../../src/i18n';
+import { useRealtime } from '../../../src/realtime';
+import { useToast } from '../../../src/toast';
+import { colors, fonts, PIGEON_COLOR_SWATCH, PIGEON_EYE_SWATCH, radius, shadow } from '../../../src/theme';
+
+const FOOD_EMOJI: Record<string, string> = {
+  panettone: '🍰',
+  pandoro: '⭐',
+  pane: '🍞',
+  pizza: '🍕',
+  cornetto: '🥐',
+  biscotto: '🍪',
+  mais: '🌽',
+  semi: '🌻',
+};
+
+export default function NestScreen() {
+  const params = useLocalSearchParams<{ id: string }>();
+  const chatId = Number(params.id);
+  const router = useRouter();
+  const { t } = useI18n();
+  const errorText = useErrorText();
+  const { showToast } = useToast();
+
+  const [chat, setChat] = useState<ChatState | null>(null);
+  const [pigeon, setPigeon] = useState<PigeonState | null>(null);
+  const [style, setStyle] = useState<PigeonStyle | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
+
+  const animTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingStyleCalls = useRef(0);
+  const styleRef = useRef<PigeonStyle | null>(null);
+  styleRef.current = style;
+
+  const applyPigeon = useCallback((next: PigeonState | null) => {
+    setPigeon(next);
+    if (next) setStyle(next.style);
+    else setStyle(null);
+  }, []);
+
+  const load = useCallback(
+    async (initial = false) => {
+      if (!Number.isFinite(chatId)) {
+        setError(t('error.chat.not_found'));
+        setLoading(false);
+        return;
+      }
+      try {
+        const state = await api<ChatState>(`/api/chats/${chatId}`);
+        setChat(state);
+        applyPigeon(state.pigeon);
+        setError(null);
+      } catch (err) {
+        if (initial) setError(errorText(err));
+        else showToast(errorText(err), { tone: 'error' });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyPigeon, chatId, errorText, showToast, t],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      void load(true);
+    }, [load]),
+  );
+
+  useEffect(
+    () => () => {
+      if (animTimer.current) clearTimeout(animTimer.current);
+    },
+    [],
+  );
+
+  useRealtime((event) => {
+    if (!('chatId' in event) || event.chatId !== chatId) return;
+    if (event.type === 'pigeon:updated') {
+      setPigeon(event.pigeon);
+      if (pendingStyleCalls.current === 0) setStyle(event.pigeon?.style ?? null);
+    } else if (event.type === 'message:new' && event.message.userId === null) {
+      // Pip cooed: briefly show the coo animation.
+      setPreviewAnim('coo');
+      if (animTimer.current) clearTimeout(animTimer.current);
+      animTimer.current = setTimeout(() => setPreviewAnim(null), 1800);
+    } else if (event.type === 'chat:updated') {
+      void load(false);
+    }
+  });
+
+  const playAnimation = useCallback((animation: PigeonAnimation, durationMs: number) => {
+    setPreviewAnim(animation);
+    if (animTimer.current) clearTimeout(animTimer.current);
+    animTimer.current = setTimeout(() => setPreviewAnim(null), durationMs);
+  }, []);
+
+  const pigeonAction = useCallback(
+    async (action: PigeonAction, successMessage?: string) => {
+      if (busy) return;
+      setBusy(action);
+      try {
+        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action } });
+        if (successMessage) showToast(successMessage, { tone: 'success' });
+        if (action === 'feed' && pigeon?.name) playAnimation('eat', 2600);
+      } catch (err) {
+        showToast(errorText(err), { tone: 'error' });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, chatId, errorText, pigeon?.name, playAnimation, showToast],
+  );
+
+  const updateStyle = useCallback(
+    async (next: PigeonStyle) => {
+      const previous = styleRef.current;
+      const normalised = normalisePigeonStyle(next as unknown as Record<string, unknown>);
+      setStyle(normalised);
+      pendingStyleCalls.current += 1;
+      try {
+        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action: 'style', style: normalised } });
+      } catch (err) {
+        showToast(errorText(err), { tone: 'error' });
+        if (pendingStyleCalls.current === 1 && previous) setStyle(previous);
+      } finally {
+        pendingStyleCalls.current = Math.max(0, pendingStyleCalls.current - 1);
+      }
+    },
+    [chatId, errorText, showToast],
+  );
+
+  const toggleAccessory = useCallback(
+    (zone: string, option: string | null) => {
+      if (!style) return;
+      const zoneOptions = PIGEON_ACCESSORY_ZONES[zone] ?? [];
+      const others = style.accessories.filter((acc) => !zoneOptions.includes(acc));
+      const currentlySelected = style.accessories.find((acc) => zoneOptions.includes(acc)) ?? null;
+      const nextAccessories = option === null || option === currentlySelected ? others : [...others, option];
+      void updateStyle({ ...style, accessories: nextAccessories });
+    },
+    [style, updateStyle],
+  );
+
+  const baseAnimation: PigeonAnimation = useMemo(() => {
+    if (!pigeon || pigeon.status !== 'active') return 'idle';
+    if (hungerBand(pigeon.hunger) === 'desperate') return 'sad';
+    return 'idle';
+  }, [pigeon]);
+
+  const displayAnimation = previewAnim ?? baseAnimation;
+
+  if (loading && !chat) {
+    return (
+      <Screen>
+        <View style={styles.centered}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      </Screen>
+    );
+  }
+
+  if (!chat) {
+    return (
+      <Screen>
+        <View style={styles.centered}>
+          <Text style={styles.errorTitle}>{error ?? t('common.error')}</Text>
+          <Button title={t('common.back')} onPress={() => router.replace('/home' as never)} />
+        </View>
+      </Screen>
+    );
+  }
+
+  const partner = chat.partner;
+  const name = pigeon?.status === 'active' && pigeon.name ? pigeon.name : 'Pip';
+  const band = pigeon ? hungerBand(pigeon.hunger) : 'content';
+
+  return (
+    <Screen>
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace(`/chat/${chatId}` as never))}
+          hitSlop={10}
+          style={styles.headerBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.back')}
+        >
+          <Ionicons name="chevron-back" size={24} color={colors.textStrong} />
+        </Pressable>
+        <View style={{ alignItems: 'center' }}>
+          <Text style={styles.headerEyebrow}>{t('pigeon.nest')}</Text>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {t('pigeon.nestTitle', { name })}
+          </Text>
+        </View>
+        <Pressable
+          onPress={() => router.push(`/chat/${chatId}` as never)}
+          hitSlop={10}
+          style={styles.headerBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t('pigeon.backToChat')}
+        >
+          <Ionicons name="chatbubble-ellipses-outline" size={22} color={colors.primaryDeep} />
+        </Pressable>
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {chat.rawStatus !== 'accepted' || chat.status === 'blocked' ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.mutedText}>{t('pigeon.notInChat')}</Text>
+            <Button title={t('pigeon.backToChat')} onPress={() => router.push(`/chat/${chatId}` as never)} />
+          </View>
+        ) : !pigeon ? (
+          <View style={styles.heroCard}>
+            <Pip animation="hop" size={170} />
+            <View style={styles.rowCenter}>
+              <Avatar emoji={partner.avatarEmoji} color={partner.avatarColor} size={28} />
+              <Avatar emoji={partner.avatarEmoji} color={partner.avatarColor} size={28} />
+            </View>
+            <Text style={styles.emptyTitle}>{t('pigeon.adoptShort')}</Text>
+            <Text style={styles.mutedText}>{t('pigeon.adoptBody')}</Text>
+            <Button
+              title={t('pigeon.adopt')}
+              loading={busy === 'request'}
+              onPress={() => pigeonAction('request', t('pigeon.requested'))}
+            />
+          </View>
+        ) : pigeon.status === 'pending' ? (
+          <View style={styles.heroCard}>
+            <Pip
+              animation={pigeon.requestedByMe ? 'sleep' : 'hop'}
+              size={170}
+              style={pigeon.style}
+            />
+            <Text style={styles.emptyTitle}>
+              {pigeon.requestedByMe
+                ? t('pigeon.pendingWaiting', { username: partner.username })
+                : t('pigeon.pendingWants', { username: partner.username })}
+            </Text>
+            <Text style={styles.mutedText}>
+              {pigeon.requestedByMe ? t('pigeon.pendingWaitingBody') : t('pigeon.pendingWantsBody')}
+            </Text>
+            {pigeon.requestedByMe ? (
+              <Button
+                title={t('home.cancelRequest')}
+                variant="secondary"
+                loading={busy === 'cancel'}
+                onPress={() => pigeonAction('cancel', t('chat.requestCancelled'))}
+              />
+            ) : (
+              <View style={styles.rowButtons}>
+                <Button
+                  title={t('pigeon.acceptAdopt')}
+                  variant="success"
+                  loading={busy === 'accept'}
+                  onPress={() => pigeonAction('accept', t('pigeon.adopted'))}
+                />
+                <Button
+                  title={t('home.decline')}
+                  variant="danger"
+                  disabled={busy !== null}
+                  onPress={() => pigeonAction('decline', t('chat.requestDeclined'))}
+                />
+              </View>
+            )}
+          </View>
+        ) : (
+          <>
+            {/* Hero */}
+            <View style={styles.heroCard}>
+              <View style={styles.pipStage}>
+                <Pip animation={displayAnimation} size={230} style={style} />
+              </View>
+              <Text style={styles.name}>{name}</Text>
+              <View style={styles.chipRow}>
+                <View style={styles.chip}>
+                  <Text style={styles.chipText}>
+                    {t(`pigeon.personality.${pigeon.personality ?? 'unknown'}`)}
+                  </Text>
+                </View>
+                <View style={[styles.chip, styles.chipHunger]}>
+                  <Text style={[styles.chipText, { color: colors.woodStrong }]}>
+                    {t(`pigeon.hunger.${band}`)}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.hungerBox}>
+                <View style={styles.hungerRow}>
+                  <Text style={styles.hungerLabel}>{t('pigeon.hunger')}</Text>
+                  <Text style={styles.hungerValue}>
+                    {t('pigeon.hungerPercent', { percent: pigeon.hunger })}
+                  </Text>
+                </View>
+                <HungerBar hunger={pigeon.hunger} showLabel={false} />
+                {pigeon.hunger >= 100 ? (
+                  <Text style={styles.mutedSmall}>{t('pigeon.hungerFull')}</Text>
+                ) : null}
+              </View>
+
+              <View style={styles.rowButtons}>
+                <Button
+                  title={t('pigeon.feed', { name })}
+                  left={<Text style={{ fontSize: 16 }}>🌽</Text>}
+                  loading={busy === 'feed'}
+                  onPress={() => pigeonAction('feed', t('pigeon.fed', { name }))}
+                />
+                <Button
+                  title={t('pigeon.fly')}
+                  variant="secondary"
+                  onPress={() => playAnimation('fly', 2400)}
+                />
+              </View>
+            </View>
+
+            {/* Style editor */}
+            {style ? (
+              <View style={styles.styleCard}>
+                <Text style={styles.sectionTitle}>{t('pigeon.styleTitle')}</Text>
+                <Text style={styles.mutedSmall}>{t('pigeon.styleIntro')}</Text>
+
+                <Text style={styles.groupTitle}>{t('pigeon.styleColor')}</Text>
+                <View style={styles.wrap}>
+                  {PIGEON_COLORS.map((color) => {
+                    const active = style.color === color;
+                    return (
+                      <Pressable
+                        key={color}
+                        onPress={() => updateStyle({ ...style, color: color as PigeonStyle['color'] })}
+                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <View
+                          style={[
+                            styles.swatchDot,
+                            { backgroundColor: PIGEON_COLOR_SWATCH[color] },
+                            color === 'bianco' ? { borderWidth: 1, borderColor: colors.borderStrong } : null,
+                          ]}
+                        />
+                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
+                          {t(`pip.color.${color}`)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.groupTitle}>{t('pigeon.styleEyes')}</Text>
+                <View style={styles.wrap}>
+                  <Pressable
+                    onPress={() => updateStyle({ ...style, eyes: null })}
+                    style={[styles.swatchChip, style.eyes === null ? styles.swatchChipActive : null]}
+                    accessibilityRole="button"
+                  >
+                    <View style={[styles.swatchDot, styles.swatchDotNone]} />
+                    <Text style={[styles.swatchText, style.eyes === null ? styles.swatchTextActive : null]}>
+                      {t('pigeon.styleEyesDefault')}
+                    </Text>
+                  </Pressable>
+                  {PIGEON_EYE_COLORS.map((eye) => {
+                    const active = style.eyes === eye;
+                    return (
+                      <Pressable
+                        key={eye}
+                        onPress={() => updateStyle({ ...style, eyes: eye })}
+                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <View style={[styles.swatchDot, { backgroundColor: PIGEON_EYE_SWATCH[eye] }]} />
+                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
+                          {t(`pip.eye.${eye}`)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.groupTitle}>{t('pigeon.styleFood')}</Text>
+                <View style={styles.wrap}>
+                  {PIGEON_FOODS.map((food) => {
+                    const active = style.food === food;
+                    return (
+                      <Pressable
+                        key={food}
+                        onPress={() => updateStyle({ ...style, food })}
+                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Text style={styles.foodEmoji}>{FOOD_EMOJI[food] ?? '🍽️'}</Text>
+                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
+                          {t(`pip.food.${food}`)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {Object.entries(PIGEON_ACCESSORY_ZONES).map(([zone, options]) => {
+                  const selectedInZone = style.accessories.find((acc) => options.includes(acc)) ?? null;
+                  return (
+                    <View key={zone}>
+                      <Text style={styles.groupTitle}>{t(`pigeon.styleZone.${zone}`)}</Text>
+                      <View style={styles.wrap}>
+                        <Pressable
+                          onPress={() => toggleAccessory(zone, null)}
+                          style={[styles.swatchChip, selectedInZone === null ? styles.swatchChipActive : null]}
+                          accessibilityRole="button"
+                        >
+                          <Text style={[styles.swatchText, selectedInZone === null ? styles.swatchTextActive : null]}>
+                            {t('pigeon.styleNone')}
+                          </Text>
+                        </Pressable>
+                        {options.map((option) => {
+                          const active = selectedInZone === option;
+                          return (
+                            <Pressable
+                              key={option}
+                              onPress={() => toggleAccessory(zone, option)}
+                              style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: active }}
+                            >
+                              <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
+                                {t(`pip.acc.${option}`)}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  headerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
+  headerEyebrow: { fontFamily: fonts.mono, fontSize: 10, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
+  headerTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong, maxWidth: 240 },
+  scroll: { padding: 16, paddingBottom: 40, gap: 14 },
+  heroCard: {
+    backgroundColor: colors.woodPale,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.woodSoft,
+    padding: 18,
+    alignItems: 'center',
+    gap: 10,
+    ...shadow.sm,
+  },
+  pipStage: {
+    width: 240,
+    height: 240,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: -6,
+  },
+  name: { fontFamily: fonts.displayBold, fontSize: 26, color: colors.woodStrong, letterSpacing: -0.3 },
+  chipRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', justifyContent: 'center' },
+  chip: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  chipHunger: { backgroundColor: colors.woodSoft, borderColor: colors.woodSoft },
+  chipText: { fontFamily: fonts.medium, fontSize: 12, color: colors.primaryDeep },
+  hungerBox: { width: '100%', gap: 5, marginTop: 4 },
+  hungerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  hungerLabel: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
+  hungerValue: { fontFamily: fonts.semibold, fontSize: 13, color: colors.woodStrong },
+  rowButtons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'center' },
+  rowCenter: { flexDirection: 'row', justifyContent: 'center', marginTop: -10 },
+  emptyCard: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 24,
+    alignItems: 'center',
+    gap: 12,
+  },
+  emptyTitle: { fontFamily: fonts.display, fontSize: 20, color: colors.textStrong, textAlign: 'center' },
+  mutedText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, textAlign: 'center', lineHeight: 21, maxWidth: 360 },
+  mutedSmall: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
+  errorTitle: { fontFamily: fonts.semibold, fontSize: 16, color: colors.textStrong, textAlign: 'center' },
+  styleCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 16,
+    gap: 8,
+    ...shadow.sm,
+  },
+  sectionTitle: { fontFamily: fonts.display, fontSize: 18, color: colors.textStrong },
+  groupTitle: {
+    fontFamily: fonts.mono,
+    fontSize: 11,
+    color: colors.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginTop: 8,
+  },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  swatchChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  swatchChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  swatchDot: { width: 14, height: 14, borderRadius: 7 },
+  swatchDotNone: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: colors.faint, borderStyle: 'dashed' },
+  swatchText: { fontFamily: fonts.medium, fontSize: 13, color: colors.text },
+  swatchTextActive: { color: colors.white },
+  foodEmoji: { fontSize: 14 },
+});
