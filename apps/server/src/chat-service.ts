@@ -1,6 +1,7 @@
 import {
   currentHunger,
   MESSAGE_EDIT_WINDOW_S,
+  normalizeAvatarId,
   pigeonStyleFromRow,
   type ChatState,
   type ChatStatus,
@@ -437,7 +438,7 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
       partner: {
         id: row.partner_id,
         username: row.username,
-        avatarEmoji: row.avatar_emoji,
+        avatarEmoji: normalizeAvatarId(row.avatar_emoji),
         avatarColor: row.avatar_color,
       },
       lastMessage: last,
@@ -483,7 +484,7 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
     partner: {
       id: row.partner_id,
       username: row.username,
-      avatarEmoji: row.avatar_emoji,
+      avatarEmoji: normalizeAvatarId(row.avatar_emoji),
       avatarColor: row.avatar_color,
     },
     requestedByMe: row.requested_by === meId,
@@ -526,7 +527,7 @@ export async function searchCandidate(meId: number, username: string): Promise<S
     user: {
       id: row.id,
       username: row.username,
-      avatarEmoji: row.avatar_emoji,
+      avatarEmoji: normalizeAvatarId(row.avatar_emoji),
       avatarColor: row.avatar_color,
     },
     chat: row.chat_id !== null && row.chat_status !== null

@@ -1,8 +1,14 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import { AVATAR_COLOR_HEX } from '@pigeon/shared';
-import { colors, fonts } from '../theme';
+import { avatarSource } from '../avatars';
+import { colors } from '../theme';
 
+/**
+ * Illustrated profile picture: a coloured badge with one of Pigeon's custom
+ * icons (pigeon, wing, egg, nest, leaf, cloud, moon, star). `emoji` accepts
+ * current avatar ids as well as legacy emoji values.
+ */
 export function Avatar({
   emoji,
   color,
@@ -15,6 +21,7 @@ export function Avatar({
   ring?: boolean;
 }) {
   const base = AVATAR_COLOR_HEX[color] ?? colors.primary;
+  const iconSize = Math.round(size * 0.7);
   return (
     <View
       style={[
@@ -29,11 +36,15 @@ export function Avatar({
         },
       ]}
     >
-      <Text style={{ fontSize: size * 0.5, lineHeight: size * 0.62, fontFamily: fonts.regular }}>{emoji}</Text>
+      <Image
+        source={avatarSource(emoji)}
+        style={{ width: iconSize, height: iconSize }}
+        resizeMode="contain"
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  circle: { alignItems: 'center', justifyContent: 'center' },
+  circle: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
 });

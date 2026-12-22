@@ -15,7 +15,8 @@ import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
   AVATAR_COLORS,
-  AVATAR_EMOJIS,
+  AVATAR_IDS,
+  normalizeAvatarId,
   type BookmarkItem,
   type SessionPayload,
 } from '@pigeon/shared';
@@ -297,18 +298,19 @@ export default function ProfileScreen() {
 
           <Text style={styles.subLabel}>{t('profile.avatar')}</Text>
           <View style={styles.wrap}>
-            {AVATAR_EMOJIS.map((emoji) => {
-              const active = user.avatarEmoji === emoji;
+            {AVATAR_IDS.map((id) => {
+              const active = normalizeAvatarId(user.avatarEmoji) === id;
               return (
                 <Pressable
-                  key={emoji}
-                  onPress={() => saveAvatar({ avatarEmoji: emoji })}
+                  key={id}
+                  onPress={() => saveAvatar({ avatarEmoji: id })}
                   disabled={avatarBusy}
                   style={[styles.emojiChip, active ? styles.emojiChipActive : null]}
                   accessibilityRole="button"
+                  accessibilityLabel={t(`avatar.${id}`)}
                   accessibilityState={{ selected: active }}
                 >
-                  <Text style={{ fontSize: 20 }}>{emoji}</Text>
+                  <Avatar emoji={id} color={user.avatarColor} size={34} />
                 </Pressable>
               );
             })}

@@ -21,7 +21,39 @@ export type ReportReason = (typeof REPORT_REASONS)[number];
 
 export const REPORT_DETAILS_MAX = 1000;
 
-export const AVATAR_EMOJIS = ['🕊️', '🐦', '🥚', '🪺', '🌿', '☁️', '🌙', '⭐'] as const;
+// Profile pictures are illustrated Pigeon badges (rendered from apps/mobile/assets/avatars).
+export const AVATAR_IDS = ['pigeon', 'wing', 'egg', 'nest', 'leaf', 'cloud', 'moon', 'star'] as const;
+export type AvatarId = (typeof AVATAR_IDS)[number];
+
+// The API field and DB column are still called avatarEmoji / avatar_emoji for
+// backwards compatibility; these were the emoji values used before the switch.
+export const LEGACY_AVATAR_EMOJI: Record<string, AvatarId> = {
+  '🕊️': 'pigeon',
+  '🐦': 'wing',
+  '🥚': 'egg',
+  '🪺': 'nest',
+  '🌿': 'leaf',
+  '☁️': 'cloud',
+  '🌙': 'moon',
+  '⭐': 'star',
+};
+
+export function normalizeAvatarId(value: unknown): AvatarId {
+  if (typeof value === 'string') {
+    if ((AVATAR_IDS as readonly string[]).includes(value)) return value as AvatarId;
+    if (LEGACY_AVATAR_EMOJI[value]) return LEGACY_AVATAR_EMOJI[value];
+  }
+  return 'pigeon';
+}
+
+/** Accepts both current avatar ids and legacy emoji values (for older app builds). */
+export function isValidAvatar(value: unknown): boolean {
+  return typeof value === 'string'
+    && ((AVATAR_IDS as readonly string[]).includes(value) || value in LEGACY_AVATAR_EMOJI);
+}
+
+/** @deprecated use AVATAR_IDS */
+export const AVATAR_EMOJIS = AVATAR_IDS;
 
 export const AVATAR_COLORS = [
   'amber', 'clay', 'moss', 'sky', 'rose', 'teal', 'violet', 'slate',

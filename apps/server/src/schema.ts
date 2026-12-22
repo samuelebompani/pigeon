@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS users (
   id              SERIAL PRIMARY KEY,
   username        VARCHAR(20) NOT NULL,
   password_hash   TEXT NOT NULL,
-  avatar_emoji    VARCHAR(16) NOT NULL DEFAULT '🕊️',
+  avatar_emoji    VARCHAR(16) NOT NULL DEFAULT 'pigeon',
   avatar_color    VARCHAR(16) NOT NULL DEFAULT 'amber',
   notify_messages BOOLEAN NOT NULL DEFAULT TRUE,
   notify_pigeon   BOOLEAN NOT NULL DEFAULT TRUE,
@@ -136,4 +136,19 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS push_tokens_user_idx ON push_tokens (user_id);
+
+-- Profile pictures moved from emoji to illustrated avatar ids; migrate legacy rows.
+ALTER TABLE users ALTER COLUMN avatar_emoji SET DEFAULT 'pigeon';
+UPDATE users SET avatar_emoji = CASE avatar_emoji
+  WHEN '🕊️' THEN 'pigeon'
+  WHEN '🐦' THEN 'wing'
+  WHEN '🥚' THEN 'egg'
+  WHEN '🪺' THEN 'nest'
+  WHEN '🌿' THEN 'leaf'
+  WHEN '☁️' THEN 'cloud'
+  WHEN '🌙' THEN 'moon'
+  WHEN '⭐' THEN 'star'
+  ELSE avatar_emoji
+END
+WHERE avatar_emoji NOT IN ('pigeon', 'wing', 'egg', 'nest', 'leaf', 'cloud', 'moon', 'star');
 `;

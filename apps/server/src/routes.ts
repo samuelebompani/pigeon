@@ -4,7 +4,6 @@ import { z } from 'zod';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   AVATAR_COLORS,
-  AVATAR_EMOJIS,
   DISAPPEARING_OPTIONS,
   LOCALES,
   MESSAGE_EDIT_WINDOW_S,
@@ -23,6 +22,8 @@ import {
   REPORT_DETAILS_MAX,
   REPORT_REASONS,
   USERNAME_PATTERN,
+  isValidAvatar,
+  normalizeAvatarId,
   type Locale,
   type Message,
   type SearchResult,
@@ -347,8 +348,8 @@ api.patch('/api/me', async (c) => {
     }
   }
   if (body.avatarEmoji !== undefined) {
-    if (!(AVATAR_EMOJIS as readonly string[]).includes(body.avatarEmoji)) throw badRequest('auth.avatar_invalid');
-    await exec('UPDATE users SET avatar_emoji = $1 WHERE id = $2', [body.avatarEmoji, user.id]);
+    if (!isValidAvatar(body.avatarEmoji)) throw badRequest('auth.avatar_invalid');
+    await exec('UPDATE users SET avatar_emoji = $1 WHERE id = $2', [normalizeAvatarId(body.avatarEmoji), user.id]);
   }
   if (body.avatarColor !== undefined) {
     if (!(AVATAR_COLORS as readonly string[]).includes(body.avatarColor)) throw badRequest('auth.avatar_invalid');

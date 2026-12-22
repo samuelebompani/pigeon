@@ -4,7 +4,7 @@ import { argon2id, argon2Verify } from 'hash-wasm';
 import { config } from './config';
 import { exec, one, toIsoRequired } from './db';
 import { unauthorized } from './errors';
-import { AVATAR_COLORS, AVATAR_EMOJIS, LOCALES, type Locale, type Me } from '@pigeon/shared';
+import { AVATAR_COLORS, AVATAR_IDS, LOCALES, normalizeAvatarId, type Locale, type Me } from '@pigeon/shared';
 
 const scrypt = promisify(crypto.scrypt) as (
   password: crypto.BinaryLike,
@@ -162,7 +162,7 @@ export function userToMe(row: UserRow): Me {
   return {
     id: row.id,
     username: row.username,
-    avatarEmoji: row.avatar_emoji,
+    avatarEmoji: normalizeAvatarId(row.avatar_emoji),
     avatarColor: row.avatar_color,
     notifyMessages: row.notify_messages,
     notifyPigeon: row.notify_pigeon,
@@ -177,7 +177,7 @@ export function publicUser(row: { id: number; username: string; avatar_emoji: st
   return {
     id: row.id,
     username: row.username,
-    avatarEmoji: row.avatar_emoji,
+    avatarEmoji: normalizeAvatarId(row.avatar_emoji),
     avatarColor: row.avatar_color,
   };
 }
@@ -193,7 +193,7 @@ export async function findUserByUsername(username: string): Promise<UserRow | nu
   );
 }
 
-export { AVATAR_COLORS, AVATAR_EMOJIS };
+export { AVATAR_COLORS, AVATAR_IDS };
 
 // --- Hono context types -------------------------------------------------------
 
