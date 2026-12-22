@@ -1,18 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { hungerBand, type PigeonAction, type PigeonState, type PublicUser } from '@pigeon/shared';
 import { api } from '../api';
 import { useErrorText, useI18n } from '../i18n';
 import { useToast } from '../toast';
-import { colors, fonts } from '../theme';
+import { colors, fonts, radius } from '../theme';
 import { Button } from './Button';
 import { HungerBar } from './HungerBar';
-import { Pip } from './Pip';
-import { PERCH_PIP_SIZE, type PerchRect } from './FlyingPip';
+import type { PerchRect } from './FlyingPip';
+
+const DOVECOTE = require('../../assets/dovecote.png');
 
 /**
  * Compact dovecote strip shown at the top of an accepted chat: adopt Pip,
  * answer an adoption request, or see name / hunger / feed / open the nest.
+ * The active pigeon itself is rendered by FlyingPip on top of the dovecote roof.
  */
 export function PigeonBar({
   chatId,
@@ -20,38 +23,38 @@ export function PigeonBar({
   partner,
   onOpenNest,
   onActed,
-  flying = false,
-  onPerchRect,
+  onFly,
+  onDovecoteRect,
 }: {
   chatId: number;
   pigeon: PigeonState | null;
   partner: PublicUser;
   onOpenNest: () => void;
   onActed?: (action: PigeonAction) => void;
-  flying?: boolean;
-  onPerchRect?: (rect: PerchRect | null) => void;
+  onFly?: () => void;
+  onDovecoteRect?: (rect: PerchRect | null) => void;
 }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const { showToast } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [barLayout, setBarLayout] = useState<PerchRect | null>(null);
-  const [perchLayout, setPerchLayout] = useState<PerchRect | null>(null);
+  const [dovecoteLayout, setDovecoteLayout] = useState<PerchRect | null>(null);
 
   useEffect(() => {
-    if (pigeon?.status === 'active' && barLayout && perchLayout) {
-      onPerchRect?.({
-        x: barLayout.x + perchLayout.x,
-        y: barLayout.y + perchLayout.y,
-        width: perchLayout.width,
-        height: perchLayout.height,
+    if (pigeon?.status === 'active' && barLayout && dovecoteLayout) {
+      onDovecoteRect?.({
+        x: barLayout.x + dovecoteLayout.x,
+        y: barLayout.y + dovecoteLayout.y,
+        width: dovecoteLayout.width,
+        height: dovecoteLayout.height,
       });
     } else {
-      onPerchRect?.(null);
+      onDovecoteRect?.(null);
     }
-  }, [pigeon?.status, barLayout, perchLayout, onPerchRect]);
+  }, [pigeon?.status, barLayout, dovecoteLayout, onDovecoteRect]);
 
-  useEffect(() => () => onPerchRect?.(null), [onPerchRect]);
+  useEffect(() => () => onDovecoteRect?.(null), [onDovecoteRect]);
 
   const act = async (action: PigeonAction, successMessage?: string) => {
     if (busy) return;
@@ -67,11 +70,16 @@ export function PigeonBar({
     }
   };
 
+  const onDovecoteLayout = (event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    setDovecoteLayout({ x, y, width, height });
+  };
+
   // No pigeon yet: invite the partner to adopt one together.
   if (!pigeon) {
     return (
       <View style={styles.bar}>
-        <Pip animation="idle" size={40} />
+        <Image source={DOVECOTE} style={styles.dovecoteBadge} resizeMode="contain" />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>{t('pigeon.adoptShort')}</Text>
           <Text style={styles.subtitle} numberOfLines={1}>
@@ -94,7 +102,7 @@ export function PigeonBar({
     if (pigeon.requestedByMe) {
       return (
         <View style={styles.bar}>
-          <Pip animation="sleep" size={40} />
+          <Image source={DOVECOTE} style={styles.dovecoteBadge} resizeMode="contain" />
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>{t('pigeon.pendingWaiting', { username: partner.username })}</Text>
             <Text style={styles.subtitle} numberOfLines={2}>
@@ -113,7 +121,7 @@ export function PigeonBar({
     }
     return (
       <View style={[styles.bar, styles.barPending]}>
-        <Pip animation="hop" size={46} />
+        <Image source={DOVECOTE} style={styles.dovecoteBadge} resizeMode="contain" />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>{t('pigeon.pendingWants', { username: partner.username })}</Text>
           <Text style={styles.subtitle} numberOfLines={2}>
@@ -147,27 +155,16 @@ export function PigeonBar({
     const { x, y, width, height } = event.nativeEvent.layout;
     setBarLayout({ x, y, width, height });
   };
-  const onPerchLayout = (event: LayoutChangeEvent) => {
-    const { x, y, width, height } = event.nativeEvent.layout;
-    setPerchLayout({ x, y, width, height });
-  };
   return (
-    <View style={styles.bar} onLayout={onBarLayout}>
+    <View style={[styles.bar, styles.barActive]} onLayout={onBarLayout}>
       <Pressable
-        onPress={onOpenNest}
+        onPress={() => onFly?.()}
         accessibilityRole="button"
-        accessibilityLabel={t('pigeon.nest')}
+        accessibilityLabel={t('pigeon.fly')}
         hitSlop={6}
       >
-        <View style={styles.perch} onLayout={onPerchLayout}>
-          <View style={styles.perchRoof} />
-          <View style={styles.perchEave} />
-          <View style={[styles.perchPost, styles.perchPostLeft]} />
-          <View style={[styles.perchPost, styles.perchPostRight]} />
-          <View style={styles.perchBar} />
-          <View style={[styles.perchPip, flying ? styles.perchPipFlying : null]}>
-            <Pip animation="idle" size={PERCH_PIP_SIZE} style={pigeon.style} />
-          </View>
+        <View style={styles.dovecoteButton} onLayout={onDovecoteLayout}>
+          <Image source={DOVECOTE} style={styles.dovecote} resizeMode="contain" />
         </View>
       </Pressable>
       <Pressable style={{ flex: 1, gap: 2 }} onPress={onOpenNest} accessibilityRole="button">
@@ -190,6 +187,15 @@ export function PigeonBar({
           loading={busy === 'feed'}
           onPress={() => act('feed', t('pigeon.fed', { name }))}
         />
+        <Pressable
+          onPress={() => onFly?.()}
+          accessibilityRole="button"
+          accessibilityLabel={t('pigeon.fly')}
+          hitSlop={6}
+          style={styles.flyBtn}
+        >
+          <Ionicons name="paper-plane-outline" size={16} color={colors.primaryDeep} />
+        </Pressable>
         <Button
           title={t('pigeon.nest')}
           size="sm"
@@ -213,62 +219,35 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.woodSoft,
   },
-  perch: { width: 58, height: 54 },
-  perchRoof: {
-    position: 'absolute',
-    top: 0,
-    left: 6,
-    width: 46,
-    height: 8,
-    borderTopLeftRadius: 7,
-    borderTopRightRadius: 7,
-    backgroundColor: colors.woodStrong,
-  },
-  perchEave: {
-    position: 'absolute',
-    top: 7,
-    left: 2,
-    width: 54,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.wood,
-  },
-  perchPost: {
-    position: 'absolute',
-    top: 10,
-    width: 3,
-    height: 36,
-    backgroundColor: colors.wood,
-  },
-  perchPostLeft: { left: 5 },
-  perchPostRight: { right: 5 },
-  perchBar: {
-    position: 'absolute',
-    top: 44,
-    left: 1,
-    width: 56,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: colors.wood,
-    borderTopWidth: 2,
-    borderTopColor: '#b98a6c',
-  },
-  perchPip: {
-    position: 'absolute',
-    top: 4,
-    left: 9,
-    width: PERCH_PIP_SIZE,
-    height: PERCH_PIP_SIZE,
+  barActive: { backgroundColor: '#f6faf9', borderBottomColor: '#cfe4df' },
+  barPending: { backgroundColor: colors.neckSoft, borderBottomColor: '#c9e3dd' },
+  dovecoteBadge: { width: 44, height: 44 },
+  dovecoteButton: {
+    width: 58,
+    height: 58,
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#d7e7e4',
+    backgroundColor: '#eef7f5',
   },
-  perchPipFlying: { opacity: 0 },
-  barPending: { backgroundColor: colors.neckSoft, borderBottomColor: '#c9e3dd' },
+  dovecote: { width: 54, height: 54 },
   title: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.woodStrong },
   subtitle: { fontFamily: fonts.regular, fontSize: 11.5, color: colors.muted, lineHeight: 16 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   name: { fontFamily: fonts.display, fontSize: 15, color: colors.woodStrong, flexShrink: 1 },
   band: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.wood },
   actionsRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+  flyBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: '#d3e0ea',
+  },
   actionsColumn: { gap: 4, alignItems: 'stretch' },
 });

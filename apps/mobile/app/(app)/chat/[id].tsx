@@ -9,6 +9,7 @@ import {
   Text,
   TextInput,
   View,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -77,8 +78,9 @@ export default function ChatScreen() {
   const [stickersOpen, setStickersOpen] = useState(false);
   const [stickerSending, setStickerSending] = useState(false);
   const [flyToken, setFlyToken] = useState(0);
-  const [perchRect, setPerchRect] = useState<PerchRect | null>(null);
-  const [pipFlying, setPipFlying] = useState(false);
+  const [dovecoteRect, setDovecoteRect] = useState<PerchRect | null>(null);
+  const [kavLayout, setKavLayout] = useState<PerchRect | null>(null);
+  const [listLayout, setListLayout] = useState<PerchRect | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -748,8 +750,27 @@ export default function ChatScreen() {
 
   const selectedReaction = selected?.reactions.find((r) => r.mine)?.emoji ?? null;
 
+  const flightArea = kavLayout && listLayout
+    ? {
+        x: kavLayout.x + listLayout.x,
+        y: kavLayout.y + listLayout.y,
+        width: listLayout.width,
+        height: listLayout.height,
+      }
+    : null;
+
+  const onKavLayout = (event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    setKavLayout({ x, y, width, height });
+  };
+  const onListLayout = (event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    setListLayout({ x, y, width, height });
+  };
+
   return (
     <Screen edges={['top', 'left', 'right']}>
+      <View style={styles.flex}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable
@@ -805,7 +826,6 @@ export default function ChatScreen() {
         </View>
       ) : null}
 
-      <View style={styles.flex}>
       {/* Dovecote strip */}
       {chat.rawStatus === 'accepted' && chat.status !== 'blocked' ? (
         <PigeonBar
@@ -814,8 +834,8 @@ export default function ChatScreen() {
           partner={partner}
           onOpenNest={() => router.push(`/nest/${chatId}` as never)}
           onActed={() => void load(false, true)}
-          flying={pipFlying}
-          onPerchRect={setPerchRect}
+          onFly={() => setFlyToken((n) => n + 1)}
+          onDovecoteRect={setDovecoteRect}
         />
       ) : null}
 
@@ -823,7 +843,9 @@ export default function ChatScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
         keyboardVerticalOffset={0}
+        onLayout={onKavLayout}
       >
+        <View style={styles.flex} onLayout={onListLayout}>
           <FlatList
             ref={listRef}
             data={reversed}
@@ -848,6 +870,7 @@ export default function ChatScreen() {
             }
             onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
           />
+        </View>
 
         {/* Footer: composer or contextual bar */}
         <View style={{ paddingBottom: Platform.OS === 'web' ? 10 : Math.max(insets.bottom, 8), backgroundColor: colors.surface }}>
@@ -898,8 +921,10 @@ export default function ChatScreen() {
         active={chat.rawStatus === 'accepted' && chat.status !== 'blocked' && pigeon?.status === 'active'}
         style={pigeonStyle}
         trigger={flyToken}
-        origin={perchRect}
-        onFlyingChange={setPipFlying}
+        dovecote={dovecoteRect}
+        area={flightArea}
+        personality={pigeon?.personality}
+        hunger={pigeon?.hunger}
       />
       </View>
 
