@@ -98,7 +98,7 @@ import {
   requestPigeon,
   stylePigeon,
 } from './pigeon-service';
-import { sendToUser } from './realtime';
+import { disconnectUser, sendToUser } from './realtime';
 
 export const api = new Hono<AppEnv>();
 
@@ -145,8 +145,7 @@ api.use('*', async (c, next) => {
   const token = bearerToken(c.req.header('authorization'));
   if (!token) throw unauthorized('auth.required');
   c.set('user', await resolveAccessToken(token));
-  const forwarded = c.req.header('x-forwarded-for');
-  c.set('ip', forwarded ? forwarded.split(',')[0].trim() : 'local');
+  c.set('ip', clientIp(c.req.header('x-forwarded-for')));
   await next();
 });
 
@@ -205,6 +204,38 @@ function validateContent(content: string, code = 'chat.message_invalid'): string
 const userAgentOf = (c: { req: { header: (name: string) => string | undefined } }) =>
   (c.req.header('user-agent') ?? '').slice(0, 255);
 
+/** Real client IP behind Caddy: the proxy appends the peer as the last X-Forwarded-For entry. */
+function clientIp(header: string | undefined): string {
+  const parts = (header ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : 'local';
+}
+
+async function assertNotBlocked(chat: ChatRow): Promise<void> {
+  if (await isBlockedBetween(chat.user_a_id, chat.user_b_id)) throw conflict('chat.blocked');
+}
+
+async function assertAccepted(chat: ChatRow): Promise<void> {
+  if (chat.status !== 'accepted') throw conflict('chat.not_accepted');
+}
+
+/** Anti-spam limits: 20 messages / 10s, 120 (60 for new accounts) / hour, 300 / day. */
+function assertWithinMessageLimits(user: UserRow): Array<[string, number, number]> {
+  const isNewAccount = Date.now() - new Date(user.created_at).getTime() < NEW_ACCOUNT_AGE_S * 1000;
+  const hourLimit = isNewAccount ? NEW_ACCOUNT_MESSAGES_PER_HOUR : MESSAGE_MAX_PER_HOUR;
+  const checks: Array<[string, number, number]> = [
+    [`msg10s:${user.id}`, MESSAGE_MAX_PER_10S, 10_000],
+    [`msghour:${user.id}`, hourLimit, 3600_000],
+    [`msgday:${user.id}`, MESSAGE_MAX_PER_DAY, 86400_000],
+  ];
+  for (const [key, limit, windowMs] of checks) {
+    if (!withinLimit(key, limit, windowMs)) throw tooMany('chat.rate_limited');
+  }
+  return checks;
+}
+
 async function authPayload(user: UserRow, userAgent: string) {
   return {
     user: userToMe(user),
@@ -256,8 +287,10 @@ api.get('/api/health', (c) => c.json({ ok: true }));
 const credentialsSchema = z.object({ username: z.string().trim(), password: z.string() });
 
 api.post('/api/auth/register', async (c) => {
-  const ip = c.req.header('x-forwarded-for')?.split(',')[0].trim() ?? 'local';
+  const ip = clientIp(c.req.header('x-forwarded-for'));
   if (!withinLimit(`register:${ip}`, 10, 3600_000)) throw tooMany('auth.register_rate_limited');
+  // Count every attempt (even failed/duplicate ones) before the expensive hash, to stop CPU abuse.
+  recordHit(`register:${ip}`);
   const body = parseBody(credentialsSchema, await jsonBody(c));
   validateUsername(body.username);
   validatePassword(body.password);
@@ -274,13 +307,12 @@ api.post('/api/auth/register', async (c) => {
     if ((err as { code?: string }).code === '23505') throw conflict('auth.username_taken');
     throw err;
   }
-  recordHit(`register:${ip}`);
   c.set('ip', ip);
   return c.json(await authPayload(user, userAgentOf(c)), 201);
 });
 
 api.post('/api/auth/login', async (c) => {
-  const ip = c.req.header('x-forwarded-for')?.split(',')[0].trim() ?? 'local';
+  const ip = clientIp(c.req.header('x-forwarded-for'));
   const body = parseBody(credentialsSchema, await jsonBody(c));
   const username = body.username;
   if (username === '' || body.password === '') throw badRequest('auth.missing_credentials');
@@ -390,6 +422,7 @@ api.post('/api/me/password', async (c) => {
     [passwordHash, user.id],
   );
   await revokeAllRefreshTokens(user.id);
+  disconnectUser(user.id);
   return c.json({
     user: userToMe(updated as UserRow),
     accessToken: signAccessToken(user.id, (updated as UserRow).session_epoch),
@@ -400,10 +433,13 @@ api.post('/api/me/password', async (c) => {
 api.delete('/api/me', async (c) => {
   const user = c.get('user');
   const body = parseBody(z.object({ password: z.string() }), await jsonBody(c));
+  if (!withinLimit(`deleteacct:${user.id}`, 5, 900_000)) throw tooMany('auth.too_many_attempts');
   if (!(await verifyPassword(body.password, user.password_hash))) {
+    recordHit(`deleteacct:${user.id}`);
     throw badRequest('auth.password_wrong');
   }
   await exec('DELETE FROM users WHERE id = $1', [user.id]);
+  disconnectUser(user.id);
   return c.json({ ok: true });
 });
 
@@ -489,13 +525,15 @@ api.post('/api/chats/request', async (c) => {
   const a = Math.min(user.id, other.id);
   const b = Math.max(user.id, other.id);
   const existing = await one<ChatRow>('SELECT * FROM chats WHERE user_a_id = $1 AND user_b_id = $2', [a, b]);
+  if (existing?.status === 'accepted') throw conflict('chat.already_open');
   let created = false;
   let chat = existing;
   if (!chat) {
     const isNewAccount = Date.now() - new Date(user.created_at).getTime() < NEW_ACCOUNT_AGE_S * 1000;
     const limit = isNewAccount ? NEW_ACCOUNT_NEW_CONTACTS_PER_DAY : NEW_CONTACT_MAX_PER_DAY;
+    // contact_requests rows survive cancelled requests, so the quota cannot be reset.
     const recent = await one<{ n: number }>(
-      `SELECT COUNT(*)::int AS n FROM chats WHERE requested_by = $1 AND created_at > NOW() - INTERVAL '1 day'`,
+      `SELECT COUNT(*)::int AS n FROM contact_requests WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 day'`,
       [user.id],
     );
     if ((recent?.n ?? 0) >= limit) throw tooMany('chat.new_contact_limit');
@@ -509,15 +547,18 @@ api.post('/api/chats/request', async (c) => {
     if (inserted) {
       chat = inserted;
       created = true;
+      await exec('INSERT INTO contact_requests (user_id) VALUES ($1)', [user.id]);
     } else {
       chat = await one<ChatRow>('SELECT * FROM chats WHERE user_a_id = $1 AND user_b_id = $2', [a, b]);
     }
   }
   if (!chat) throw new Error('chat could not be created');
+  if (chat.status === 'accepted') throw conflict('chat.already_open');
 
   const visibleCount = await countVisibleMessages(chat.id);
   const denied = sendDeniedReason(chat, user.id, visibleCount, false);
   if (denied) throw conflict(denied);
+  const checks = assertWithinMessageLimits(user);
 
   const expiresSeconds = chat.disappearing_seconds;
   const inserted = await one<{ id: number }>(
@@ -527,6 +568,7 @@ api.post('/api/chats/request', async (c) => {
     [chat.id, user.id, content, expiresSeconds],
   );
   const messageId = (inserted as { id: number }).id;
+  for (const [key] of checks) recordHit(key);
   if (created) emitChatUpdated(chat);
   await emitMessageNew(chat, messageId);
   const message = await visibleMessageForUser(messageId, user.id, chat);
@@ -584,8 +626,7 @@ api.get('/api/chats/:id/messages', async (c) => {
   const after = Number(c.req.query('after'));
   const before = Number(c.req.query('before'));
   if (Number.isInteger(after) && after > 0) {
-    const messages = await fetchMessagesAfter(chat.id, user.id, after);
-    return c.json({ messages, hasMore: false });
+    return c.json(await fetchMessagesAfter(chat.id, user.id, after));
   }
   if (Number.isInteger(before) && before > 0) {
     return c.json(await fetchMessagesBefore(chat.id, user.id, before, 50));
@@ -632,23 +673,14 @@ api.post('/api/chats/:id/messages', async (c) => {
     throw conflict(denied);
   }
 
-  // Anti-spam limits: 20 messages / 10s, 120 (60 for new accounts) / hour, 300 / day.
-  const isNewAccount = Date.now() - new Date(user.created_at).getTime() < NEW_ACCOUNT_AGE_S * 1000;
-  const hourLimit = isNewAccount ? NEW_ACCOUNT_MESSAGES_PER_HOUR : MESSAGE_MAX_PER_HOUR;
-  const checks: Array<[string, number, number]> = [
-    [`msg10s:${user.id}`, MESSAGE_MAX_PER_10S, 10_000],
-    [`msghour:${user.id}`, hourLimit, 3600_000],
-    [`msgday:${user.id}`, MESSAGE_MAX_PER_DAY, 86400_000],
-  ];
-  for (const [key, limit, windowMs] of checks) {
-    if (!withinLimit(key, limit, windowMs)) throw tooMany('chat.rate_limited');
-  }
+  const checks = assertWithinMessageLimits(user);
 
   let replyToId: number | null = null;
   if (body.replyToId) {
     const reply = await one<{ id: number }>(
       `SELECT id FROM messages
-        WHERE id = $1 AND chat_id = $2 AND deleted_at IS NULL AND expired_at IS NULL`,
+        WHERE id = $1 AND chat_id = $2 AND deleted_at IS NULL AND expired_at IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())`,
       [body.replyToId, chat.id],
     );
     if (!reply) throw badRequest('chat.reply_not_found');
@@ -678,6 +710,7 @@ api.patch('/api/messages/:id', async (c) => {
   const content = validateContent(body.content);
   const { message, chat } = await loadMessageWithChat(messageId, user.id);
   if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
+  await assertNotBlocked(chat);
   if (isRemoved(message)) throw conflict('chat.message_deleted');
   if (message.sticker) throw badRequest('chat.sticker_edit');
   if (Date.now() - new Date(message.created_at).getTime() > MESSAGE_EDIT_WINDOW_S * 1000) {
@@ -696,6 +729,7 @@ api.delete('/api/messages/:id', async (c) => {
   const messageId = intParam(c.req.param('id'), 'chat.message_not_found');
   const { message, chat } = await loadMessageWithChat(messageId, user.id);
   if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
+  await assertNotBlocked(chat);
   if (isRemoved(message)) throw conflict('chat.message_deleted');
   await exec(
     `UPDATE messages SET content = '', deleted_at = NOW(), updated_at = NOW() WHERE id = $1`,
@@ -713,6 +747,7 @@ api.post('/api/messages/:id/reactions', async (c) => {
   const body = parseBody(z.object({ emoji: z.string() }), await jsonBody(c));
   if (!(REACTION_EMOJIS as readonly string[]).includes(body.emoji)) throw badRequest('chat.reaction_invalid');
   const { message, chat } = await loadMessageWithChat(messageId, user.id);
+  await assertNotBlocked(chat);
   if (isRemoved(message)) throw conflict('chat.message_deleted');
 
   const existing = await one<{ emoji: string }>(
@@ -795,7 +830,7 @@ api.post('/api/chats/:id/typing', async (c) => {
   const chatId = intParam(c.req.param('id'), 'chat.not_found');
   const { chat, partner } = await getChatForUser(chatId, user.id);
   const body = parseBody(z.object({ typing: z.boolean() }), await jsonBody(c));
-  if (chat.status === 'accepted') {
+  if (chat.status === 'accepted' && !(await isBlockedBetween(chat.user_a_id, chat.user_b_id))) {
     sendToUser(partner.id, { type: 'typing', chatId: chat.id, userId: user.id, typing: body.typing });
   }
   return c.json({ ok: true });
@@ -805,6 +840,8 @@ api.post('/api/chats/:id/pin', async (c) => {
   const user = c.get('user');
   const chatId = intParam(c.req.param('id'), 'chat.not_found');
   const { chat } = await getChatForUser(chatId, user.id);
+  await assertAccepted(chat);
+  await assertNotBlocked(chat);
   const body = parseBody(z.object({ messageId: z.number().int().positive() }), await jsonBody(c));
   const message = await one<{ id: number }>(
     `SELECT id FROM messages
@@ -826,6 +863,8 @@ api.delete('/api/chats/:id/pin', async (c) => {
   const user = c.get('user');
   const chatId = intParam(c.req.param('id'), 'chat.not_found');
   const { chat } = await getChatForUser(chatId, user.id);
+  await assertAccepted(chat);
+  await assertNotBlocked(chat);
   await exec('DELETE FROM chat_pins WHERE chat_id = $1', [chat.id]);
   await emitPinned(chat);
   return c.json({ pinned: null });
@@ -835,6 +874,8 @@ api.post('/api/chats/:id/disappearing', async (c) => {
   const user = c.get('user');
   const chatId = intParam(c.req.param('id'), 'chat.not_found');
   const { chat } = await getChatForUser(chatId, user.id);
+  await assertAccepted(chat);
+  await assertNotBlocked(chat);
   const body = parseBody(z.object({ seconds: z.number().int() }), await jsonBody(c));
   if (!(DISAPPEARING_OPTIONS as readonly number[]).includes(body.seconds)) {
     throw badRequest('chat.disappearing_invalid');
@@ -874,7 +915,7 @@ api.post('/api/chats/:id/report', async (c) => {
     await jsonBody(c),
   );
   if (!(REPORT_REASONS as readonly string[]).includes(body.reason)) throw badRequest('chat.report_reason_invalid');
-  if (!withinLimit(`report:${user.id}`, 5, 3600_000)) throw tooMany('chat.rate_limited');
+  if (!withinLimit(`report:${user.id}`, 5, 3600_000)) throw tooMany('chat.report_rate_limited');
   recordHit(`report:${user.id}`);
   await exec(
     'INSERT INTO reports (reporter_id, reported_id, chat_id, reason, details) VALUES ($1, $2, $3, $4, $5)',

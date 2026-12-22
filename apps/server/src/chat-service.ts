@@ -157,6 +157,7 @@ type MessageRow = {
   r_sticker: string | null;
   r_deleted_at: Date | null;
   r_expired_at: Date | null;
+  r_expires_at: Date | null;
   bookmarked: boolean;
   reactions: Array<{ emoji: string; userId: number }> | null;
 };
@@ -165,7 +166,7 @@ const MESSAGE_SELECT = `
 SELECT m.id, m.chat_id, m.user_id, m.content, m.sticker, m.reply_to_id,
        m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.expires_at, m.expired_at,
        r.id AS r_id, r.user_id AS r_user_id, r.content AS r_content, r.sticker AS r_sticker,
-       r.deleted_at AS r_deleted_at, r.expired_at AS r_expired_at,
+       r.deleted_at AS r_deleted_at, r.expired_at AS r_expired_at, r.expires_at AS r_expires_at,
        EXISTS (SELECT 1 FROM message_bookmarks mb WHERE mb.message_id = m.id AND mb.user_id = $1) AS bookmarked,
        COALESCE((SELECT json_agg(json_build_object('emoji', rx.emoji, 'userId', rx.user_id) ORDER BY rx.created_at)
                    FROM message_reactions rx WHERE rx.message_id = m.id), '[]'::json) AS reactions
@@ -194,7 +195,9 @@ export function mapMessageRow(row: MessageRow, viewerId: number, nowMs = Date.no
 
   let replyTo: Message['replyTo'] = null;
   if (row.r_id !== null) {
-    const rRemoved = row.r_deleted_at !== null || (row.r_expired_at !== null);
+    const rRemoved = row.r_deleted_at !== null
+      || row.r_expired_at !== null
+      || (row.r_expires_at !== null && new Date(row.r_expires_at).getTime() <= nowMs);
     replyTo = {
       id: row.r_id,
       userId: row.r_user_id,
@@ -242,12 +245,14 @@ export async function fetchLastMessages(chatId: number, viewerId: number, limit 
   return { messages, hasMore };
 }
 
-export async function fetchMessagesAfter(chatId: number, viewerId: number, afterId: number, limit = 200): Promise<Message[]> {
+export async function fetchMessagesAfter(chatId: number, viewerId: number, afterId: number, limit = 200): Promise<{ messages: Message[]; hasMore: boolean }> {
   const rows = await query<MessageRow>(
     `${MESSAGE_SELECT} WHERE m.chat_id = $2 AND m.id > $3 AND ${VISIBLE} ORDER BY m.id ASC LIMIT $4`,
-    [viewerId, chatId, afterId, limit],
+    [viewerId, chatId, afterId, limit + 1],
   );
-  return rows.map((r) => mapMessageRow(r, viewerId));
+  const hasMore = rows.length > limit;
+  const messages = rows.slice(0, limit).map((r) => mapMessageRow(r, viewerId));
+  return { messages, hasMore };
 }
 
 export async function fetchMessagesBefore(chatId: number, viewerId: number, beforeId: number, limit = 50): Promise<{ messages: Message[]; hasMore: boolean }> {
@@ -410,7 +415,9 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
 
   const conversations: ConversationSummary[] = convRows.map((row) => {
     const last = lastMessages.get(row.chat_id) ?? null;
-    const lastActivity = last ? last.createdAt : toIsoRequired(row.created_at);
+    const lastActivity = last
+      ? (last.deletedAt ? last.updatedAt : last.createdAt)
+      : toIsoRequired(row.created_at);
     const pigeon: PigeonState | null = row.p_id === null || row.p_status === null
       ? null
       : pigeonPayload(

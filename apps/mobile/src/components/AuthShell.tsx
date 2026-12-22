@@ -17,6 +17,7 @@ export function LangToggle() {
             key={code}
             onPress={() => setLocale(code)}
             accessibilityRole="button"
+            hitSlop={6}
             style={[styles.langBtn, active ? styles.langBtnActive : null]}
           >
             <Text style={[styles.langText, active ? styles.langTextActive : null]}>{code.toUpperCase()}</Text>
@@ -108,7 +109,7 @@ const styles = StyleSheet.create({
     padding: 3,
     gap: 2,
   },
-  langBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.full },
+  langBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.full, minHeight: 34, justifyContent: 'center' },
   langBtnActive: { backgroundColor: colors.primary },
   langText: { fontFamily: fonts.mono, fontSize: 12, color: colors.muted },
   langTextActive: { color: colors.white },

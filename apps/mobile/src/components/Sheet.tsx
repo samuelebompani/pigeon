@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, radius, shadow } from '../theme';
+import { useI18n } from '../i18n';
 
 /** Bottom sheet (centred dialog on wide web screens) built on RN Modal. */
 export function Sheet({
@@ -27,13 +28,19 @@ export function Sheet({
   maxWidth?: number;
 }) {
   const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <KeyboardAvoidingView
         style={styles.root}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
+        <Pressable
+          style={styles.backdrop}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        />
         <View
           style={[
             styles.sheet,
@@ -43,7 +50,12 @@ export function Sheet({
           {title ? (
             <View style={styles.header}>
               <Text style={styles.title}>{title}</Text>
-              <Pressable onPress={onClose} hitSlop={12} accessibilityRole="button">
+              <Pressable
+                onPress={onClose}
+                hitSlop={14}
+                accessibilityRole="button"
+                accessibilityLabel={t('common.close')}
+              >
                 <Text style={styles.close}>✕</Text>
               </Pressable>
             </View>

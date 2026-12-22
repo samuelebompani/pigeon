@@ -29,6 +29,7 @@ import { HungerBar } from '../../../src/components/HungerBar';
 import { Avatar } from '../../../src/components/Avatar';
 import { api } from '../../../src/api';
 import { useErrorText, useI18n } from '../../../src/i18n';
+import { useAuth } from '../../../src/auth';
 import { useRealtime } from '../../../src/realtime';
 import { useToast } from '../../../src/toast';
 import { colors, fonts, PIGEON_COLOR_SWATCH, PIGEON_EYE_SWATCH, radius, shadow } from '../../../src/theme';
@@ -51,6 +52,7 @@ export default function NestScreen() {
   const { t } = useI18n();
   const errorText = useErrorText();
   const { showToast } = useToast();
+  const { session } = useAuth();
 
   const [chat, setChat] = useState<ChatState | null>(null);
   const [pigeon, setPigeon] = useState<PigeonState | null>(null);
@@ -61,14 +63,14 @@ export default function NestScreen() {
   const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
 
   const animTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingStyleCalls = useRef(0);
+  // Style edits are applied optimistically and sent serially, coalescing rapid taps.
+  const styleQueueRef = useRef<{ running: boolean; pending: PigeonStyle | null }>({ running: false, pending: null });
   const styleRef = useRef<PigeonStyle | null>(null);
-  styleRef.current = style;
 
   const applyPigeon = useCallback((next: PigeonState | null) => {
     setPigeon(next);
-    if (next) setStyle(next.style);
-    else setStyle(null);
+    styleRef.current = next?.style ?? null;
+    setStyle(next?.style ?? null);
   }, []);
 
   const load = useCallback(
@@ -110,7 +112,12 @@ export default function NestScreen() {
     if (!('chatId' in event) || event.chatId !== chatId) return;
     if (event.type === 'pigeon:updated') {
       setPigeon(event.pigeon);
-      if (pendingStyleCalls.current === 0) setStyle(event.pigeon?.style ?? null);
+      const queue = styleQueueRef.current;
+      // Don't clobber local optimistic edits while a style save is still in flight.
+      if (!queue.running && queue.pending === null) {
+        styleRef.current = event.pigeon?.style ?? null;
+        setStyle(event.pigeon?.style ?? null);
+      }
     } else if (event.type === 'message:new' && event.message.userId === null) {
       // Pip cooed: briefly show the coo animation.
       setPreviewAnim('coo');
@@ -135,43 +142,63 @@ export default function NestScreen() {
         await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action } });
         if (successMessage) showToast(successMessage, { tone: 'success' });
         if (action === 'feed' && pigeon?.name) playAnimation('eat', 2600);
+        // Refresh from the server so the UI updates even if a WebSocket event is missed.
+        await load(false);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
       } finally {
         setBusy(null);
       }
     },
-    [busy, chatId, errorText, pigeon?.name, playAnimation, showToast],
+    [busy, chatId, errorText, load, pigeon?.name, playAnimation, showToast],
   );
 
-  const updateStyle = useCallback(
-    async (next: PigeonStyle) => {
-      const previous = styleRef.current;
-      const normalised = normalisePigeonStyle(next as unknown as Record<string, unknown>);
-      setStyle(normalised);
-      pendingStyleCalls.current += 1;
-      try {
-        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action: 'style', style: normalised } });
-      } catch (err) {
-        showToast(errorText(err), { tone: 'error' });
-        if (pendingStyleCalls.current === 1 && previous) setStyle(previous);
-      } finally {
-        pendingStyleCalls.current = Math.max(0, pendingStyleCalls.current - 1);
+  const syncStyleQueue = useCallback(async () => {
+    const queue = styleQueueRef.current;
+    if (queue.running) return;
+    queue.running = true;
+    try {
+      while (queue.pending) {
+        const payload = queue.pending;
+        queue.pending = null;
+        try {
+          await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action: 'style', style: payload } });
+        } catch (err) {
+          queue.pending = null;
+          showToast(errorText(err), { tone: 'error' });
+          await load(false);
+          break;
+        }
       }
+    } finally {
+      queue.running = false;
+    }
+  }, [chatId, errorText, load, showToast]);
+
+  const patchStyle = useCallback(
+    (patch: Partial<PigeonStyle>) => {
+      const base = styleRef.current;
+      if (!base) return;
+      const next = normalisePigeonStyle({ ...base, ...patch } as unknown as Record<string, unknown>);
+      styleRef.current = next;
+      setStyle(next);
+      styleQueueRef.current.pending = next;
+      void syncStyleQueue();
     },
-    [chatId, errorText, showToast],
+    [syncStyleQueue],
   );
 
   const toggleAccessory = useCallback(
     (zone: string, option: string | null) => {
-      if (!style) return;
+      const current = styleRef.current;
+      if (!current) return;
       const zoneOptions = PIGEON_ACCESSORY_ZONES[zone] ?? [];
-      const others = style.accessories.filter((acc) => !zoneOptions.includes(acc));
-      const currentlySelected = style.accessories.find((acc) => zoneOptions.includes(acc)) ?? null;
+      const others = current.accessories.filter((acc) => !zoneOptions.includes(acc));
+      const currentlySelected = current.accessories.find((acc) => zoneOptions.includes(acc)) ?? null;
       const nextAccessories = option === null || option === currentlySelected ? others : [...others, option];
-      void updateStyle({ ...style, accessories: nextAccessories });
+      patchStyle({ accessories: nextAccessories });
     },
-    [style, updateStyle],
+    [patchStyle],
   );
 
   const baseAnimation: PigeonAnimation = useMemo(() => {
@@ -197,7 +224,14 @@ export default function NestScreen() {
       <Screen>
         <View style={styles.centered}>
           <Text style={styles.errorTitle}>{error ?? t('common.error')}</Text>
-          <Button title={t('common.back')} onPress={() => router.replace('/home' as never)} />
+          <Button
+            title={t('common.retry')}
+            onPress={() => {
+              setLoading(true);
+              void load(true);
+            }}
+          />
+          <Button title={t('common.back')} variant="secondary" onPress={() => router.replace('/home' as never)} />
         </View>
       </Screen>
     );
@@ -219,7 +253,7 @@ export default function NestScreen() {
         >
           <Ionicons name="chevron-back" size={24} color={colors.textStrong} />
         </Pressable>
-        <View style={{ alignItems: 'center' }}>
+        <View style={{ flex: 1, alignItems: 'center', minWidth: 0, paddingHorizontal: 6 }}>
           <Text style={styles.headerEyebrow}>{t('pigeon.nest')}</Text>
           <Text style={styles.headerTitle} numberOfLines={1}>
             {t('pigeon.nestTitle', { name })}
@@ -246,7 +280,9 @@ export default function NestScreen() {
           <View style={styles.heroCard}>
             <Pip animation="hop" size={170} />
             <View style={styles.rowCenter}>
-              <Avatar emoji={partner.avatarEmoji} color={partner.avatarColor} size={28} />
+              {session?.user ? (
+                <Avatar emoji={session.user.avatarEmoji} color={session.user.avatarColor} size={28} />
+              ) : null}
               <Avatar emoji={partner.avatarEmoji} color={partner.avatarColor} size={28} />
             </View>
             <Text style={styles.emptyTitle}>{t('pigeon.adoptShort')}</Text>
@@ -358,7 +394,7 @@ export default function NestScreen() {
                     return (
                       <Pressable
                         key={color}
-                        onPress={() => updateStyle({ ...style, color: color as PigeonStyle['color'] })}
+                        onPress={() => patchStyle({ color })}
                         style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -381,7 +417,7 @@ export default function NestScreen() {
                 <Text style={styles.groupTitle}>{t('pigeon.styleEyes')}</Text>
                 <View style={styles.wrap}>
                   <Pressable
-                    onPress={() => updateStyle({ ...style, eyes: null })}
+                    onPress={() => patchStyle({ eyes: null })}
                     style={[styles.swatchChip, style.eyes === null ? styles.swatchChipActive : null]}
                     accessibilityRole="button"
                   >
@@ -395,7 +431,7 @@ export default function NestScreen() {
                     return (
                       <Pressable
                         key={eye}
-                        onPress={() => updateStyle({ ...style, eyes: eye })}
+                        onPress={() => patchStyle({ eyes: eye })}
                         style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -416,7 +452,7 @@ export default function NestScreen() {
                     return (
                       <Pressable
                         key={food}
-                        onPress={() => updateStyle({ ...style, food })}
+                        onPress={() => patchStyle({ food })}
                         style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -479,6 +515,7 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 6,
     paddingVertical: 8,
     backgroundColor: colors.surface,
@@ -487,7 +524,7 @@ const styles = StyleSheet.create({
   },
   headerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
   headerEyebrow: { fontFamily: fonts.mono, fontSize: 10, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
-  headerTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong, maxWidth: 240 },
+  headerTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
   scroll: { padding: 16, paddingBottom: 40, gap: 14 },
   heroCard: {
     backgroundColor: colors.woodPale,
@@ -523,7 +560,7 @@ const styles = StyleSheet.create({
   hungerLabel: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
   hungerValue: { fontFamily: fonts.semibold, fontSize: 13, color: colors.woodStrong },
   rowButtons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'center' },
-  rowCenter: { flexDirection: 'row', justifyContent: 'center', marginTop: -10 },
+  rowCenter: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: -10 },
   emptyCard: {
     backgroundColor: colors.surface2,
     borderRadius: radius.xl,
@@ -561,7 +598,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 38,
     borderRadius: radius.full,
     borderWidth: 1,
     borderColor: colors.border,

@@ -25,7 +25,7 @@ import {
   type ChatRow,
   type PigeonRow,
 } from './chat-service';
-import { emitMessageNew, emitMessageRemoved, emitPigeon } from './events';
+import { emitMessageNew, emitMessageRemoved, emitPigeon, emitPinned } from './events';
 import { notifyNewMessage, pigeonSenderLabel } from './notifications';
 
 async function requirePigeonChat(chatId: number, meId: number): Promise<ChatRow> {
@@ -204,6 +204,8 @@ export async function runPigeonSpeakTick(nowMs = Date.now()): Promise<void> {
       if (updated.rowCount !== 1) continue;
 
       const { chat } = await getChatForUser(pigeon.chat_id, pigeon.requested_by);
+      // Blocked chats stay quiet: no coos, no pushes, nothing piling up for later.
+      if (await isBlockedBetween(chat.user_a_id, chat.user_b_id)) continue;
       const content = pickSpeechPhrase(pigeon.personality ?? 'chaotic', band);
       const inserted = await exec(
         `INSERT INTO messages (chat_id, user_id, content, expires_at)
@@ -231,7 +233,13 @@ export async function runExpiryTick(): Promise<void> {
   );
   for (const row of rows) {
     const chats = await query<ChatRow>('SELECT * FROM chats WHERE id = $1', [row.chat_id]);
-    if (chats[0]) emitMessageRemoved(chats[0], row.id);
+    if (!chats[0]) continue;
+    emitMessageRemoved(chats[0], row.id);
+    const unpinned = await query<{ chat_id: number }>(
+      'DELETE FROM chat_pins WHERE message_id = $1 RETURNING chat_id',
+      [row.id],
+    );
+    if (unpinned.length > 0) await emitPinned(chats[0]);
   }
 }
 

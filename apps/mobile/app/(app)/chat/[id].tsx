@@ -13,6 +13,7 @@ import {
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import {
   DISAPPEARING_OPTIONS,
   MESSAGE_STICKERS,
@@ -81,6 +82,7 @@ export default function ChatScreen() {
   const [reportDetails, setReportDetails] = useState('');
 
   const listRef = useRef<FlatList<Message>>(null);
+  const hasMoreRef = useRef(false);
   const focusedRef = useRef(false);
   const readSentRef = useRef(0);
   const typingSentRef = useRef(0);
@@ -114,6 +116,8 @@ export default function ChatScreen() {
       readSentRef.current = lastMessageId;
       try {
         await api(`/api/chats/${chatId}/read`, { method: 'POST', body: { lastMessageId } });
+        // Once the "new messages" boundary has been read, hide the divider.
+        setFirstUnreadId((prev) => (prev !== null && lastMessageId >= prev ? null : prev));
       } catch {
         // allow a retry on the next message
         if (readSentRef.current === lastMessageId) readSentRef.current = 0;
@@ -125,20 +129,28 @@ export default function ChatScreen() {
   markReadRef.current = markRead;
 
   const applyState = useCallback(
-    (state: ChatState) => {
+    (state: ChatState, preserveHistory = false) => {
       setChat(state);
-      setMessagesBoth(() => state.messages);
+      setMessagesBoth((prev) => {
+        if (!preserveHistory) return state.messages;
+        // Reloads (accept/block/pigeon updates) must not throw away older pages already loaded.
+        const freshIds = new Set(state.messages.map((m) => m.id));
+        const oldestFresh = state.messages[0]?.id ?? Number.MAX_SAFE_INTEGER;
+        const older = prev.filter((m) => !freshIds.has(m.id) && m.id < oldestFresh);
+        return [...older, ...state.messages];
+      });
       setPinned(state.pinned);
       setPigeon(state.pigeon);
       setPartnerRead(state.partnerReadMessageId);
       setFirstUnreadId(state.firstUnreadId);
+      hasMoreRef.current = state.hasMore;
       setHasMore(state.hasMore);
     },
     [setChat, setMessagesBoth, setPinned],
   );
 
   const load = useCallback(
-    async (initial = false) => {
+    async (initial = false, preserveHistory = false) => {
       if (!Number.isFinite(chatId)) {
         setLoadError(t('error.chat.not_found'));
         setLoading(false);
@@ -146,19 +158,29 @@ export default function ChatScreen() {
       }
       try {
         const state = await api<ChatState>(`/api/chats/${chatId}`);
-        applyState(state);
+        applyState(state, preserveHistory);
         setLoadError(null);
-        readSentRef.current = 0;
+        if (!preserveHistory) readSentRef.current = 0;
         const last = state.messages[state.messages.length - 1];
         if (last) void markReadRef.current(last.id);
       } catch (err) {
+        if (err instanceof ApiRequestError && err.code === 'chat.not_found') {
+          // The request was cancelled (or the chat deleted) while this screen was open.
+          setChat(null);
+          setLoadError(errorText(err));
+          if (!initial) {
+            showToast(errorText(err), { tone: 'error' });
+            router.replace('/home' as never);
+          }
+          return;
+        }
         if (initial) setLoadError(errorText(err));
         else showToast(errorText(err), { tone: 'error' });
       } finally {
         setLoading(false);
       }
     },
-    [chatId, applyState, errorText, showToast, t],
+    [chatId, applyState, errorText, showToast, t, router, setChat],
   );
 
   const replaceMessage = useCallback(
@@ -187,17 +209,25 @@ export default function ChatScreen() {
     const last = messagesRef.current[messagesRef.current.length - 1];
     try {
       if (!last) {
-        await load(false);
+        await load(false, true);
         return;
       }
-      const { messages: missed } = await api<{ messages: Message[] }>(
-        `/api/chats/${chatId}/messages?after=${last.id}`,
-      );
-      for (const message of missed) appendMessage(message);
-      if (missed.length > 0) {
-        const newest = missed[missed.length - 1];
-        if (newest.userId !== myId && focusedRef.current) void markReadRef.current(newest.id);
+      let cursor = last.id;
+      let newestIncomingId: number | null = null;
+      // Keep paging until everything missed during the disconnect has been fetched.
+      for (let page = 0; page < 20; page++) {
+        const { messages: missed, hasMore: more } = await api<{ messages: Message[]; hasMore: boolean }>(
+          `/api/chats/${chatId}/messages?after=${cursor}`,
+        );
+        if (missed.length === 0) break;
+        for (const message of missed) {
+          appendMessage(message);
+          if (message.userId !== myId) newestIncomingId = message.id;
+        }
+        cursor = missed[missed.length - 1].id;
+        if (!more) break;
       }
+      if (newestIncomingId !== null && focusedRef.current) void markReadRef.current(newestIncomingId);
     } catch {
       // the next reconnect will try again
     }
@@ -250,6 +280,13 @@ export default function ChatScreen() {
       }
       case 'message:updated':
         replaceMessage(event.message);
+        if (selected?.id === event.message.id) {
+          setSelected(event.message.deletedAt ? null : event.message);
+        }
+        if (event.message.deletedAt) {
+          if (editing?.id === event.message.id) setEditing(null);
+          if (replying?.id === event.message.id) setReplying(null);
+        }
         if (pinnedRef.current?.id === event.message.id) {
           setPinned(event.message.deletedAt ? null : event.message);
         }
@@ -257,6 +294,9 @@ export default function ChatScreen() {
       case 'message:removed':
         setMessagesBoth((prev) => prev.filter((m) => m.id !== event.messageId));
         if (pinnedRef.current?.id === event.messageId) setPinned(null);
+        if (selected?.id === event.messageId) setSelected(null);
+        if (editing?.id === event.messageId) setEditing(null);
+        if (replying?.id === event.messageId) setReplying(null);
         break;
       case 'typing':
         if (event.userId !== myId) {
@@ -282,7 +322,7 @@ export default function ChatScreen() {
         setPigeon(event.pigeon);
         break;
       case 'chat:updated':
-        void load(false);
+        void load(false, true);
         break;
       default:
         break;
@@ -348,8 +388,9 @@ export default function ChatScreen() {
         return true;
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
-        if (err instanceof ApiRequestError && (err.code === 'chat.edit_window' || err.code === 'chat.message_deleted')) {
-          setEditing(null);
+        if (err instanceof ApiRequestError) {
+          if (err.code === 'chat.edit_window' || err.code === 'chat.message_deleted') setEditing(null);
+          if (err.code === 'chat.reply_not_found') setReplying(null);
         }
         return false;
       }
@@ -363,11 +404,13 @@ export default function ChatScreen() {
       try {
         const { message } = await api<{ message: Message }>(`/api/chats/${chatId}/messages`, {
           method: 'POST',
-          body: { sticker },
+          body: { sticker, replyToId: replying?.id ?? null },
         });
         appendMessage(message);
         setStickersOpen(false);
         setReplying(null);
+        setEditing(null);
+        stopTyping();
         setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 60);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
@@ -375,7 +418,7 @@ export default function ChatScreen() {
         setStickerSending(false);
       }
     },
-    [appendMessage, chatId, errorText, showToast],
+    [appendMessage, chatId, errorText, replying, showToast, stopTyping],
   );
 
   const reactToMessage = useCallback(
@@ -440,11 +483,26 @@ export default function ChatScreen() {
           method: 'DELETE',
         });
         replaceMessage(updated);
+        if (editing?.id === message.id) setEditing(null);
+        if (replying?.id === message.id) setReplying(null);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
       }
     },
-    [errorText, replaceMessage, showToast],
+    [editing, errorText, replaceMessage, replying, showToast],
+  );
+
+  const copyMessage = useCallback(
+    async (message: Message) => {
+      setSelected(null);
+      try {
+        await Clipboard.setStringAsync(message.content);
+        showToast(t('chat.copied'));
+      } catch {
+        // clipboard unavailable (e.g. insecure context): nothing to do
+      }
+    },
+    [showToast, t],
   );
 
   const chatAction = useCallback(
@@ -460,14 +518,20 @@ export default function ChatScreen() {
               : t('chat.requestCancelled'),
           { tone: 'success' },
         );
-        await load(false);
+        if (action === 'cancel') {
+          // The pending chat row was deleted server-side: leave this screen instead of reloading a 404.
+          if (router.canGoBack()) router.back();
+          else router.replace('/home' as never);
+          return;
+        }
+        await load(false, true);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
       } finally {
         setBusyAction(null);
       }
     },
-    [chatId, errorText, load, showToast, t],
+    [chatId, errorText, load, router, showToast, t],
   );
 
   const toggleBlock = useCallback(async () => {
@@ -482,7 +546,7 @@ export default function ChatScreen() {
         await api(`/api/chats/${chatId}/block`, { method: 'POST' });
         showToast(t('chat.blockedDone', { username: current.partner.username }), { tone: 'success' });
       }
-      await load(false);
+      await load(false, true);
     } catch (err) {
       showToast(errorText(err), { tone: 'error' });
     } finally {
@@ -532,6 +596,7 @@ export default function ChatScreen() {
       const { messages: older, hasMore: more } = await api<{ messages: Message[]; hasMore: boolean }>(
         `/api/chats/${chatId}/messages?before=${oldest.id}`,
       );
+      hasMoreRef.current = more;
       setHasMore(more);
       if (older.length > 0) {
         setMessagesBoth((prev) => {
@@ -552,16 +617,46 @@ export default function ChatScreen() {
   const pigeonStyle: Partial<PigeonStyle> | null = pigeon?.style ?? null;
 
   const jumpToMessage = useCallback(
-    (messageId: number) => {
-      const index = reversed.findIndex((m) => m.id === messageId);
-      if (index < 0) return;
-      try {
-        listRef.current?.scrollToIndex({ index, viewPosition: 0.4, animated: true });
-      } catch {
-        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    async (messageId: number) => {
+      let list = [...messagesRef.current];
+      let index = list.findIndex((m) => m.id === messageId);
+      // Pinned messages can be older than the 50-message window: page back until it shows up.
+      for (let guard = 0; index < 0 && hasMoreRef.current && guard < 40; guard++) {
+        const oldest = list[0];
+        if (!oldest) break;
+        try {
+          const { messages: older, hasMore: more } = await api<{ messages: Message[]; hasMore: boolean }>(
+            `/api/chats/${chatId}/messages?before=${oldest.id}`,
+          );
+          hasMoreRef.current = more;
+          setHasMore(more);
+          if (older.length === 0) break;
+          const known = new Set(list.map((m) => m.id));
+          list = [...older.filter((m) => !known.has(m.id)), ...list];
+          setMessagesBoth((prev) => {
+            const knownIds = new Set(prev.map((m) => m.id));
+            return [...older.filter((m) => !knownIds.has(m.id)), ...prev];
+          });
+          index = list.findIndex((m) => m.id === messageId);
+        } catch {
+          break;
+        }
       }
+      if (index < 0) {
+        showToast(t('chat.messageNotFound'), { tone: 'error' });
+        return;
+      }
+      // In the inverted list the item index is counted from the newest message.
+      const invertedIndex = list.length - 1 - index;
+      setTimeout(() => {
+        try {
+          listRef.current?.scrollToIndex({ index: invertedIndex, viewPosition: 0.4, animated: true });
+        } catch {
+          listRef.current?.scrollToOffset({ offset: 0, animated: true });
+        }
+      }, 80);
     },
-    [reversed],
+    [chatId, setMessagesBoth, showToast, t],
   );
 
   const renderItem = useCallback(
@@ -620,7 +715,15 @@ export default function ChatScreen() {
       <Screen>
         <View style={styles.centered}>
           <Text style={styles.errorTitle}>{loadError ?? t('common.error')}</Text>
-          <Button title={t('common.back')} onPress={() => router.replace('/home' as never)} />
+          <Button
+            title={t('common.retry')}
+            onPress={() => {
+              setLoadError(null);
+              setLoading(true);
+              void load(true);
+            }}
+          />
+          <Button title={t('common.back')} variant="secondary" onPress={() => router.replace('/home' as never)} />
         </View>
       </Screen>
     );
@@ -701,6 +804,7 @@ export default function ChatScreen() {
           pigeon={pigeon}
           partner={partner}
           onOpenNest={() => router.push(`/nest/${chatId}` as never)}
+          onActed={() => void load(false, true)}
         />
       ) : null}
 
@@ -784,6 +888,7 @@ export default function ChatScreen() {
       <Sheet visible={selected !== null} onClose={() => setSelected(null)}>
         {selected ? (
           <View style={{ gap: 12 }}>
+            {!selected.deletedAt ? (
             <View style={styles.emojiRow}>
               {REACTION_EMOJIS.map((emoji) => {
                 const active = selectedReaction === emoji;
@@ -800,6 +905,7 @@ export default function ChatScreen() {
                 );
               })}
             </View>
+            ) : null}
             {!selected.deletedAt ? (
               <SheetAction
                 icon="arrow-undo-outline"
@@ -822,11 +928,16 @@ export default function ChatScreen() {
                 }}
               />
             ) : null}
-            <SheetAction
-              icon={pinned?.id === selected.id ? 'pin-outline' : 'pin'}
-              label={pinned?.id === selected.id ? t('chat.unpinAction') : t('chat.pin')}
-              onPress={() => togglePin(selected)}
-            />
+            {selected.content && !selected.deletedAt ? (
+              <SheetAction icon="copy-outline" label={t('chat.copy')} onPress={() => copyMessage(selected)} />
+            ) : null}
+            {!selected.deletedAt ? (
+              <SheetAction
+                icon={pinned?.id === selected.id ? 'pin-outline' : 'pin'}
+                label={pinned?.id === selected.id ? t('chat.unpinAction') : t('chat.pin')}
+                onPress={() => togglePin(selected)}
+              />
+            ) : null}
             {!selected.deletedAt ? (
               <SheetAction
                 icon={selected.bookmarked ? 'bookmark' : 'bookmark-outline'}

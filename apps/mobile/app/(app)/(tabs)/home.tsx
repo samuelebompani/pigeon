@@ -48,15 +48,19 @@ export default function HomeScreen() {
   const [introText, setIntroText] = useState('');
   const [introBusy, setIntroBusy] = useState(false);
   const [busyChat, setBusyChat] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeq = useRef(0);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const data = await api<HomePayload>('/api/home');
       setHome(data);
+      setLoadError(null);
     } catch (err) {
+      setLoadError(errorText(err));
       if (!silent) showToast(errorText(err), { tone: 'error' });
     } finally {
       setLoading(false);
@@ -99,20 +103,23 @@ export default function HomeScreen() {
 
   const runSearch = async () => {
     const q = query.trim();
+    const seq = ++searchSeq.current;
+    setIntroFor(null);
+    setIntroText('');
     if (!q) {
       setResult(undefined);
+      setSearching(false);
       return;
     }
     setSearching(true);
     setResult(undefined);
-    setIntroFor(null);
     try {
       const { result: found } = await api<{ result: SearchResult | null }>(`/api/users/${encodeURIComponent(q)}`);
-      setResult(found);
+      if (seq === searchSeq.current) setResult(found);
     } catch (err) {
-      showToast(errorText(err), { tone: 'error' });
+      if (seq === searchSeq.current) showToast(errorText(err), { tone: 'error' });
     } finally {
-      setSearching(false);
+      if (seq === searchSeq.current) setSearching(false);
     }
   };
 
@@ -171,7 +178,7 @@ export default function HomeScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
-              void load(true);
+              void load(false);
             }}
             tintColor={colors.primary}
           />
@@ -220,7 +227,15 @@ export default function HomeScreen() {
                 value={query}
                 onChangeText={(text) => {
                   setQuery(text);
-                  if (result !== undefined && text.trim() !== result?.user.username) setResult(undefined);
+                  if (introFor) {
+                    setIntroFor(null);
+                    setIntroText('');
+                  }
+                  if (result !== undefined && text.trim() !== result?.user.username) {
+                    searchSeq.current += 1;
+                    setSearching(false);
+                    setResult(undefined);
+                  }
                 }}
                 placeholder={t('home.searchPlaceholder')}
                 autoCapitalize="none"
@@ -276,7 +291,10 @@ export default function HomeScreen() {
                 ) : (
                   <Button
                     title={t('home.result.write', { username: result.user.username })}
-                    onPress={() => setIntroFor(result.user.username)}
+                    onPress={() => {
+                      setIntroText('');
+                      setIntroFor(result.user.username);
+                    }}
                     size="sm"
                   />
                 )
@@ -310,6 +328,15 @@ export default function HomeScreen() {
           </View>
         ) : null}
 
+        {/* Initial load failed: show the error with a retry button */}
+        {!home && !loading && loadError ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyTitle}>{t('common.error')}</Text>
+            <Text style={styles.mutedText}>{loadError}</Text>
+            <Button title={t('common.retry')} size="sm" onPress={() => void load(false)} />
+          </View>
+        ) : null}
+
         {/* Incoming requests */}
         {home && home.incoming.length > 0 ? (
           <View style={styles.section}>
@@ -323,7 +350,9 @@ export default function HomeScreen() {
                     <Text style={styles.mutedSmall}>{t('home.incomingSub')}</Text>
                   </View>
                 </View>
-                <Text style={styles.preview}>{req.preview ?? t('home.noPreview')}</Text>
+                <Text style={styles.preview} numberOfLines={3}>
+                  {req.preview ?? t('home.noPreview')}
+                </Text>
                 <View style={styles.buttonRow}>
                   <Button
                     title={t('home.accept')}
@@ -358,7 +387,9 @@ export default function HomeScreen() {
                     <Text style={styles.mutedSmall}>{t('home.outgoingSub')}</Text>
                   </View>
                 </View>
-                {req.preview ? <Text style={styles.preview}>{req.preview}</Text> : null}
+                <Text style={styles.preview} numberOfLines={3}>
+                  {req.preview ?? t('home.noPreview')}
+                </Text>
                 <View style={styles.buttonRow}>
                   <Button
                     title={t('home.cancelRequest')}

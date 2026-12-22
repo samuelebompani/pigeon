@@ -29,11 +29,9 @@ import { api } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { useToast } from '../../../src/toast';
-import { storage } from '../../../src/storage';
+import { getStoredPushToken, savePushToken } from '../../../src/push';
 import { colors, fonts, radius } from '../../../src/theme';
 import { formatTime } from '../../../src/format';
-
-const PUSH_KEY = 'pigeon.pushOn';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -56,6 +54,7 @@ export default function ProfileScreen() {
 
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [bookmarksLoaded, setBookmarksLoaded] = useState(false);
+  const [bookmarksError, setBookmarksError] = useState<string | null>(null);
 
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -67,23 +66,34 @@ export default function ProfileScreen() {
   const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
-    if (user) setUsername((prev) => (prev === '' ? user.username : prev));
+    if (user) setUsername(user.username);
   }, [user?.username]);
 
   useEffect(() => {
-    void storage.get(PUSH_KEY).then((value) => setPushEnabled(value === '1'));
+    let active = true;
+    if (Platform.OS === 'web') {
+      setPushEnabled(typeof Notification !== 'undefined' && Notification.permission === 'granted');
+      return;
+    }
+    void getStoredPushToken().then((token) => {
+      if (active) setPushEnabled(Boolean(token));
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadBookmarks = useCallback(async () => {
     try {
       const { items } = await api<{ items: BookmarkItem[] }>('/api/me/bookmarks');
       setBookmarks(items);
-    } catch {
-      // bookmarks are not critical for the profile screen
+      setBookmarksError(null);
+    } catch (err) {
+      setBookmarksError(errorText(err));
     } finally {
       setBookmarksLoaded(true);
     }
-  }, []);
+  }, [errorText]);
 
   useFocusEffect(
     useCallback(() => {
@@ -99,6 +109,7 @@ export default function ProfileScreen() {
     setSavingUsername(true);
     try {
       await updateUser({ username: next });
+      setUsername(next);
       showToast(t('profile.usernameUpdated'), { tone: 'success' });
     } catch (err) {
       showToast(errorText(err), { tone: 'error' });
@@ -147,7 +158,6 @@ export default function ProfileScreen() {
           showToast(t('profile.pushDenied'), { tone: 'error' });
           return;
         }
-        await storage.set(PUSH_KEY, '1');
         setPushEnabled(true);
         showToast(t('profile.pushEnabled'), { tone: 'success' });
         return;
@@ -184,11 +194,7 @@ export default function ProfileScreen() {
         return;
       }
       const token = await Notifications.getExpoPushTokenAsync({ projectId });
-      await api('/api/push/token', {
-        method: 'POST',
-        body: { token: token.data, platform: Platform.OS },
-      });
-      await storage.set(PUSH_KEY, '1');
+      await savePushToken(token.data);
       setPushEnabled(true);
       showToast(t('profile.pushEnabled'), { tone: 'success' });
     } catch (err) {
@@ -343,7 +349,7 @@ export default function ProfileScreen() {
               return (
                 <Pressable
                   key={code}
-                  onPress={() => updateUser({ locale: code }).catch(() => showToast(t('common.error'), { tone: 'error' }))}
+                  onPress={() => updateUser({ locale: code }).catch((err) => showToast(errorText(err), { tone: 'error' }))}
                   style={[styles.pill, active ? styles.pillActive : null]}
                   accessibilityRole="button"
                 >
@@ -413,6 +419,11 @@ export default function ProfileScreen() {
           <Text style={styles.cardTitle}>{t('profile.bookmarks')}</Text>
           {!bookmarksLoaded ? (
             <Text style={styles.mutedSmall}>{t('common.loading')}</Text>
+          ) : bookmarksError ? (
+            <View style={{ gap: 6, alignItems: 'flex-start' }}>
+              <Text style={[styles.mutedSmall, { color: colors.red }]}>{bookmarksError}</Text>
+              <Button title={t('common.retry')} size="sm" variant="secondary" onPress={() => void loadBookmarks()} />
+            </View>
           ) : bookmarks.length === 0 ? (
             <Text style={styles.mutedSmall}>{t('profile.bookmarksEmpty')}</Text>
           ) : (

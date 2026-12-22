@@ -137,6 +137,15 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 CREATE INDEX IF NOT EXISTS push_tokens_user_idx ON push_tokens (user_id);
 
+-- One row per new-contact request: keeps the daily new-conversation quota
+-- accurate even after a pending request is cancelled and deleted.
+CREATE TABLE IF NOT EXISTS contact_requests (
+  id         BIGSERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS contact_requests_user_idx ON contact_requests (user_id, created_at);
+
 -- Profile pictures moved from emoji to illustrated avatar ids; migrate legacy rows.
 ALTER TABLE users ALTER COLUMN avatar_emoji SET DEFAULT 'pigeon';
 UPDATE users SET avatar_emoji = CASE avatar_emoji

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { Me } from '@pigeon/shared';
-import { api, setApiSession, setSessionChangeHandler, type Session } from './api';
+import { api, getApiSession, setApiSession, setSessionChangeHandler, type Session } from './api';
+import { unregisterPush } from './push';
 import { storage } from './storage';
 
 const SESSION_KEY = 'pigeon.session';
@@ -56,8 +57,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const { user } = await api<{ user: Me }>('/api/me');
           if (!active) return;
-          const fresh = { ...stored, user };
-          await persist(fresh);
+          // api() may have rotated the tokens during the /me call: keep the newest session.
+          const latest = getApiSession() ?? stored;
+          await persist({ ...latest, user });
         } catch {
           if (active) await persist(null);
         }
@@ -105,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     const current = session;
+    await unregisterPush().catch(() => undefined);
     if (current?.refreshToken) {
       try {
         await api('/api/auth/logout', {
@@ -122,7 +125,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateUser = useCallback<AuthValue['updateUser']>(
     async (patch) => {
       const { user } = await api<{ user: Me }>('/api/me', { method: 'PATCH', body: patch });
-      const current = session;
+      // Read the freshest session (tokens may have been refreshed while the PATCH was in flight).
+      const current = getApiSession() ?? session;
       if (current) await persist({ ...current, user });
       return user;
     },
@@ -131,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const deleteAccount = useCallback(
     async (password: string) => {
+      await unregisterPush().catch(() => undefined);
       await api('/api/me', { method: 'DELETE', body: { password } });
       await persist(null);
     },

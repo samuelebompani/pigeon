@@ -303,12 +303,23 @@ const block = await api('POST', `/api/chats/${chatId}/block`, { token: b.accessT
 assert(block.status === 200, 'bob blocks alice');
 const sendBlocked = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: 'still there?' } });
 assert(sendBlocked.status === 409 && sendBlocked.data.error.code === 'chat.blocked', 'blocked user cannot send');
+wsB.events.splice(0, wsB.events.length);
+const typingBlocked = await api('POST', `/api/chats/${chatId}/typing`, { token: a.accessToken, body: { typing: true } });
+assert(typingBlocked.status === 200, 'typing request is ignored while blocked');
+await new Promise((r) => setTimeout(r, 250));
+assert(!wsB.events.some((e) => e.type === 'typing'), 'blocked user typing is not relayed');
+const reactBlocked = await api('POST', `/api/messages/${req1.data.message.id}/reactions`, { token: a.accessToken, body: { emoji: '👍' } });
+assert(reactBlocked.status === 409 && reactBlocked.data.error.code === 'chat.blocked', 'blocked user cannot react');
+const pinBlocked = await api('POST', `/api/chats/${chatId}/pin`, { token: a.accessToken, body: { messageId: req1.data.message.id } });
+assert(pinBlocked.status === 409 && pinBlocked.data.error.code === 'chat.blocked', 'blocked user cannot pin');
 const homeBlocked = await api('GET', '/api/home', { token: a.accessToken });
 assert(homeBlocked.data.conversations.length === 0, 'blocked chat hidden from home');
 const unblock = await api('DELETE', `/api/chats/${chatId}/block`, { token: b.accessToken });
 assert(unblock.status === 200, 'unblock');
 const sendAfterUnblock = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: 'back!' } });
 assert(sendAfterUnblock.status === 201, 'messages work after unblock');
+const reqAccepted = await api('POST', '/api/chats/request', { token: a.accessToken, body: { username: bob, content: 'hello again' } });
+assert(reqAccepted.status === 409 && reqAccepted.data.error.code === 'chat.already_open', 'request endpoint rejects existing accepted chats');
 
 // report
 const report = await api('POST', `/api/chats/${chatId}/report`, { token: a.accessToken, body: { reason: 'spam', details: 'test' } });
@@ -317,8 +328,12 @@ const reportBad = await api('POST', `/api/chats/${chatId}/report`, { token: a.ac
 assert(reportBad.status === 400, 'invalid report reason rejected');
 
 // 9. Profile updates
-const patch = await api('PATCH', '/api/me', { token: a.accessToken, body: { avatarEmoji: '🥚', avatarColor: 'sky', locale: 'en', readReceipts: false, notifyPigeon: false } });
-assert(patch.status === 200 && patch.data.user.avatarEmoji === '🥚' && patch.data.user.locale === 'en', 'profile patch');
+const patch = await api('PATCH', '/api/me', { token: a.accessToken, body: { avatarEmoji: 'egg', avatarColor: 'sky', locale: 'en', readReceipts: false, notifyPigeon: false } });
+assert(patch.status === 200 && patch.data.user.avatarEmoji === 'egg' && patch.data.user.locale === 'en', 'profile patch');
+const legacyAvatar = await api('PATCH', '/api/me', { token: a.accessToken, body: { avatarEmoji: '🪺' } });
+assert(legacyAvatar.status === 200 && legacyAvatar.data.user.avatarEmoji === 'nest', 'legacy emoji avatar is migrated to the avatar id');
+const badAvatar = await api('PATCH', '/api/me', { token: a.accessToken, body: { avatarEmoji: 'nope' } });
+assert(badAvatar.status === 400 && badAvatar.data.error.code === 'auth.avatar_invalid', 'unknown avatar rejected');
 const rename = await api('PATCH', '/api/me', { token: a.accessToken, body: { username: `alice2_${suffix}` } });
 assert(rename.status === 200 && rename.data.user.username === `alice2_${suffix}`, 'rename');
 const renameTaken = await api('PATCH', '/api/me', { token: a.accessToken, body: { username: bob } });

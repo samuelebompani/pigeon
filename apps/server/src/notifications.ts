@@ -12,8 +12,8 @@ export async function notifyNewMessage(
   const isPigeon = message.userId === null;
   for (const uid of participantIds(chat)) {
     if (exclude.has(uid)) continue;
-    const user = await one<{ notify_messages: boolean; notify_pigeon: boolean }>(
-      'SELECT notify_messages, notify_pigeon FROM users WHERE id = $1',
+    const user = await one<{ notify_messages: boolean; notify_pigeon: boolean; locale: string }>(
+      'SELECT notify_messages, notify_pigeon, locale FROM users WHERE id = $1',
       [uid],
     );
     if (!user) continue;
@@ -22,7 +22,7 @@ export async function notifyNewMessage(
     const body = isPigeon
       ? message.content
       : message.sticker
-        ? '🕊️ Pip sticker'
+        ? (user.locale === 'it' ? '🕊️ Sticker di Pip' : '🕊️ Pip sticker')
         : message.content.length > 140
           ? `${message.content.slice(0, 137)}…`
           : message.content;

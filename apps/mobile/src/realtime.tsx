@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
+import { AppState, Platform } from 'react-native';
 import type { ClientEvent, ServerEvent } from '@pigeon/shared';
 import { WS_URL } from './config';
 import { useAuth } from './auth';
 import { refreshSession } from './api';
+import { syncPushRegistration } from './push';
 
 export type AppEvent =
   | ServerEvent
@@ -14,7 +16,13 @@ type Listener = (event: AppEvent) => void;
 const listeners = new Set<Listener>();
 let socket: WebSocket | null = null;
 let focusChatId: number | null = null;
+// Whether the app/tab is currently visible: a chat only counts as "focused" while visible.
+let appActive = true;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+function effectiveFocus(): number | null {
+  return appActive ? focusChatId : null;
+}
 
 export function subscribeRealtime(listener: Listener): () => void {
   listeners.add(listener);
@@ -41,11 +49,16 @@ export function sendRealtime(event: ClientEvent): void {
 
 export function setFocusChat(chatId: number | null): void {
   focusChatId = chatId;
-  sendRealtime({ type: 'focus', chatId });
+  sendRealtime({ type: 'focus', chatId: effectiveFocus() });
 }
 
 export function getFocusChatId(): number | null {
   return focusChatId;
+}
+
+/** Chat open in the foreground (null when the app is hidden/backgrounded). */
+export function getActiveFocusChatId(): number | null {
+  return effectiveFocus();
 }
 
 /** Keeps a single authenticated WebSocket alive with exponential backoff. */
@@ -69,7 +82,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       socket = current;
       current.onopen = () => {
         retries = 0;
-        sendRealtime({ type: 'focus', chatId: focusChatId });
+        sendRealtime({ type: 'focus', chatId: effectiveFocus() });
         emitLocalEvent({ type: 'ws:connected' });
       };
       current.onmessage = (event) => {
@@ -102,6 +115,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     };
 
     connect();
+    void syncPushRegistration();
     pingTimer = setInterval(() => {
       sendRealtime({ type: 'ping' });
     }, 25000);
@@ -122,6 +136,23 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       if (socket === current) socket = null;
     };
   }, [token]);
+
+  // Clear / restore the "focused chat" as the app goes to background or comes back.
+  useEffect(() => {
+    const apply = (active: boolean) => {
+      if (appActive === active) return;
+      appActive = active;
+      sendRealtime({ type: 'focus', chatId: effectiveFocus() });
+    };
+    if (Platform.OS === 'web') {
+      if (typeof document === 'undefined') return;
+      const onChange = () => apply(document.visibilityState === 'visible');
+      document.addEventListener('visibilitychange', onChange);
+      return () => document.removeEventListener('visibilitychange', onChange);
+    }
+    const sub = AppState.addEventListener('change', (state) => apply(state === 'active'));
+    return () => sub.remove();
+  }, []);
 
   return <>{children}</>;
 }

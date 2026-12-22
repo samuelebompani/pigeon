@@ -29,12 +29,14 @@ function send(conn: Conn, event: ServerEvent): void {
 }
 
 function handleClientMessage(conn: Conn, raw: string): void {
-  let msg: ClientEvent;
+  let parsed: unknown;
   try {
-    msg = JSON.parse(raw) as ClientEvent;
+    parsed = JSON.parse(raw);
   } catch {
     return;
   }
+  if (!parsed || typeof parsed !== 'object') return;
+  const msg = parsed as ClientEvent;
   if (msg.type === 'ping') {
     send(conn, { type: 'pong' });
   } else if (msg.type === 'focus') {
@@ -61,6 +63,19 @@ export function isUserFocusedOn(userId: number, chatId: number): boolean {
     if (conn.userId === userId && conn.focusChatId === chatId) return true;
   }
   return false;
+}
+
+/** Closes every live socket of a user (e.g. after password change or account deletion). */
+export function disconnectUser(userId: number): void {
+  for (const conn of [...conns]) {
+    if (conn.userId !== userId) continue;
+    conns.delete(conn);
+    try {
+      conn.ws.close(4001, 'session revoked');
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function onlineUserIds(): Set<number> {

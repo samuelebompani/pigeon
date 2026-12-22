@@ -58,7 +58,8 @@ export function I18nProvider({
       let text = table[key] ?? (dictionaries.it as Record<string, string>)[key] ?? key;
       if (vars) {
         for (const [name, value] of Object.entries(vars)) {
-          text = text.replace(new RegExp(`:${name}\\b`, 'g'), String(value));
+          // Replacer function: avoids `$&` / `$'` in user content being interpreted as patterns.
+          text = text.replace(new RegExp(`:${name}\\b`, 'g'), () => String(value));
         }
       }
       return text;
