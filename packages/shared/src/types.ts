@@ -153,4 +153,78 @@ export type ApiErrorBody = {
   error: { code: string; message: string };
 };
 
+// --- Admin dashboard (aggregated, anonymised counts only) ---------------------
+
+export type AdminCount = { key: string; count: number };
+
+export type AdminTrendPoint = {
+  date: string; // YYYY-MM-DD
+  total: number;
+  human: number;
+  pigeon: number;
+};
+
+export type AdminStats = {
+  generatedAt: string;
+  users: {
+    total: number;
+    new24h: number;
+    new7d: number;
+    new30d: number;
+    receiptsOff: number;
+  };
+  activeUsers: { d7: number; d30: number };
+  chats: {
+    total: number;
+    accepted: number;
+    pending: number;
+    declined: number;
+    active7d: number;
+    active30d: number;
+    acceptanceRate: number;
+    avgMessages: number;
+  };
+  messages: {
+    total: number;
+    human: number;
+    pigeon: number;
+    stickers: number;
+    replies: number;
+    edited: number;
+    ephemeral: number;
+    last24h: number;
+    last7d: number;
+    last30d: number;
+    removed: number;
+    avgLength: number;
+  };
+  pigeons: {
+    total: number;
+    active: number;
+    pending: number;
+    adoptionRate: number;
+    names: string[];
+    hunger: {
+      total: number;
+      avgHunger: number;
+      bands: { key: 'content' | 'hungry' | 'desperate'; count: number }[];
+    };
+  };
+  interactions: { reactions: number; pins: number; bookmarks: number };
+  safety: {
+    blocks: number;
+    reportsTotal: number;
+    reportsOpen: number;
+    reportsReviewed: number;
+    reportsDismissed: number;
+  };
+  personalities: AdminCount[];
+  stickers: AdminCount[];
+  reportReasons: AdminCount[];
+  trends: {
+    messages: AdminTrendPoint[];
+    users: { date: string; count: number }[];
+  };
+};
+
 export type { PigeonStyle, Locale, PigeonPersonality, ReportReason };

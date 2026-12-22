@@ -1,0 +1,248 @@
+import {
+  currentHunger,
+  hungerBand,
+  MESSAGE_STICKERS,
+  PIGEON_PERSONALITIES,
+  REPORT_REASONS,
+  type AdminStats,
+} from '@pigeon/shared';
+import { one, query } from './db';
+
+/**
+ * Aggregated, anonymised statistics for the admin dashboard.
+ * Only counts are returned: never usernames, message contents or IP addresses.
+ */
+
+function pct(part: number, total: number): number {
+  return total > 0 ? Math.max(0, Math.min(100, Math.round((part / total) * 100))) : 0;
+}
+
+function num(value: unknown): number {
+  if (typeof value === 'number') return value;
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Last 14 UTC days (oldest first) as YYYY-MM-DD strings. */
+function lastDays(count: number, nowMs: number): string[] {
+  const now = new Date(nowMs);
+  const days: string[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    days.push(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i)).toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
+  const [users, activeUsers, chats, activeChats, messages, pigeons] = await Promise.all([
+    one<{ total: number; new_24h: number; new_7d: number; new_30d: number; receipts_off: number }>(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS new_24h,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS new_7d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS new_30d,
+              COUNT(*) FILTER (WHERE read_receipts = FALSE)::int AS receipts_off
+         FROM users`,
+    ),
+    one<{ d7: number; d30: number }>(
+      `SELECT COUNT(DISTINCT user_id) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS d7,
+              COUNT(DISTINCT user_id) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS d30
+         FROM messages
+        WHERE user_id IS NOT NULL`,
+    ),
+    one<{ total: number; accepted: number; pending: number; declined: number }>(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status = 'accepted')::int AS accepted,
+              COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+              COUNT(*) FILTER (WHERE status = 'declined')::int AS declined
+         FROM chats`,
+    ),
+    one<{ d7: number; d30: number }>(
+      `SELECT COUNT(DISTINCT chat_id) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS d7,
+              COUNT(DISTINCT chat_id) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS d30
+         FROM messages`,
+    ),
+    one<{
+      total: number; human: number; pigeon: number; stickers: number; replies: number; edited: number;
+      ephemeral: number; last_24h: number; last_7d: number; last_30d: number; removed: number; avg_length: number;
+    }>(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE user_id IS NOT NULL)::int AS human,
+              COUNT(*) FILTER (WHERE user_id IS NULL)::int AS pigeon,
+              COUNT(*) FILTER (WHERE sticker IS NOT NULL)::int AS stickers,
+              COUNT(*) FILTER (WHERE reply_to_id IS NOT NULL)::int AS replies,
+              COUNT(*) FILTER (WHERE edited_at IS NOT NULL)::int AS edited,
+              COUNT(*) FILTER (WHERE expires_at IS NOT NULL)::int AS ephemeral,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS last_24h,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS last_7d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS last_30d,
+              COUNT(*) FILTER (WHERE deleted_at IS NOT NULL OR expired_at IS NOT NULL)::int AS removed,
+              COALESCE(ROUND(AVG(CHAR_LENGTH(content))
+                FILTER (WHERE user_id IS NOT NULL AND deleted_at IS NULL AND expired_at IS NULL)), 0)::int AS avg_length
+         FROM messages`,
+    ),
+    one<{ total: number; active: number; pending: number }>(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status = 'active')::int AS active,
+              COUNT(*) FILTER (WHERE status = 'pending')::int AS pending
+         FROM pigeons`,
+    ),
+  ]);
+
+  const [
+    interactionRow,
+    pigeonNames,
+    personalityRows,
+    stickerRows,
+    reasonRows,
+    hungerRows,
+    messageTrendRows,
+    userTrendRows,
+  ] = await Promise.all([
+    one<{
+      reactions: number; pins: number; bookmarks: number; blocks: number; reports_total: number;
+      reports_open: number; reports_reviewed: number; reports_dismissed: number;
+    }>(
+      `SELECT (SELECT COUNT(*)::int FROM message_reactions) AS reactions,
+              (SELECT COUNT(*)::int FROM chat_pins) AS pins,
+              (SELECT COUNT(*)::int FROM message_bookmarks) AS bookmarks,
+              (SELECT COUNT(*)::int FROM blocks) AS blocks,
+              (SELECT COUNT(*)::int FROM reports) AS reports_total,
+              (SELECT COUNT(*)::int FROM reports WHERE status = 'open') AS reports_open,
+              (SELECT COUNT(*)::int FROM reports WHERE status = 'reviewed') AS reports_reviewed,
+              (SELECT COUNT(*)::int FROM reports WHERE status = 'dismissed') AS reports_dismissed`,
+    ),
+    query<{ name: string }>(
+      `SELECT DISTINCT name FROM pigeons
+        WHERE status = 'active' AND name IS NOT NULL AND name <> ''
+        ORDER BY name ASC`,
+    ),
+    query<{ personality: string; count: number }>(
+      `SELECT personality, COUNT(*)::int AS count FROM pigeons
+        WHERE status = 'active' AND personality IS NOT NULL
+        GROUP BY personality`,
+    ),
+    query<{ sticker: string; count: number }>(
+      'SELECT sticker, COUNT(*)::int AS count FROM messages WHERE sticker IS NOT NULL GROUP BY sticker',
+    ),
+    query<{ reason: string; count: number }>(
+      'SELECT reason, COUNT(*)::int AS count FROM reports GROUP BY reason',
+    ),
+    query<{ hunger: number; hunger_updated_at: Date }>(
+      "SELECT hunger, hunger_updated_at FROM pigeons WHERE status = 'active'",
+    ),
+    query<{ day: string; total: number; human: number; pigeon: number }>(
+      `SELECT to_char(created_at, 'YYYY-MM-DD') AS day,
+              COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE user_id IS NOT NULL)::int AS human,
+              COUNT(*) FILTER (WHERE user_id IS NULL)::int AS pigeon
+         FROM messages
+        WHERE created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
+        GROUP BY 1`,
+    ),
+    query<{ day: string; count: number }>(
+      `SELECT to_char(created_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
+         FROM users
+        WHERE created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
+        GROUP BY 1`,
+    ),
+  ]);
+
+  const totalUsers = num(users?.total);
+  const acceptedChats = num(chats?.accepted);
+  const activePigeons = num(pigeons?.active);
+  const totalMessages = num(messages?.total);
+
+  // Hunger distribution is computed at read time, like everywhere else in the app.
+  const bandCounts: Record<'content' | 'hungry' | 'desperate', number> = { content: 0, hungry: 0, desperate: 0 };
+  let hungerSum = 0;
+  for (const row of hungerRows) {
+    const hunger = currentHunger(row.hunger, row.hunger_updated_at, nowMs);
+    bandCounts[hungerBand(hunger)] += 1;
+    hungerSum += hunger;
+  }
+
+  const personalityMap = new Map(personalityRows.map((r) => [r.personality, num(r.count)]));
+  const stickerMap = new Map(stickerRows.map((r) => [r.sticker, num(r.count)]));
+  const reasonMap = new Map(reasonRows.map((r) => [r.reason, num(r.count)]));
+
+  const days = lastDays(14, nowMs);
+  const messageByDay = new Map(messageTrendRows.map((r) => [r.day, r]));
+  const usersByDay = new Map(userTrendRows.map((r) => [r.day, num(r.count)]));
+
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    users: {
+      total: totalUsers,
+      new24h: num(users?.new_24h),
+      new7d: num(users?.new_7d),
+      new30d: num(users?.new_30d),
+      receiptsOff: num(users?.receipts_off),
+    },
+    activeUsers: { d7: num(activeUsers?.d7), d30: num(activeUsers?.d30) },
+    chats: {
+      total: num(chats?.total),
+      accepted: acceptedChats,
+      pending: num(chats?.pending),
+      declined: num(chats?.declined),
+      active7d: num(activeChats?.d7),
+      active30d: num(activeChats?.d30),
+      acceptanceRate: pct(acceptedChats, num(chats?.total)),
+      avgMessages: acceptedChats > 0 ? Math.round(totalMessages / acceptedChats) : 0,
+    },
+    messages: {
+      total: totalMessages,
+      human: num(messages?.human),
+      pigeon: num(messages?.pigeon),
+      stickers: num(messages?.stickers),
+      replies: num(messages?.replies),
+      edited: num(messages?.edited),
+      ephemeral: num(messages?.ephemeral),
+      last24h: num(messages?.last_24h),
+      last7d: num(messages?.last_7d),
+      last30d: num(messages?.last_30d),
+      removed: num(messages?.removed),
+      avgLength: num(messages?.avg_length),
+    },
+    pigeons: {
+      total: num(pigeons?.total),
+      active: activePigeons,
+      pending: num(pigeons?.pending),
+      adoptionRate: pct(activePigeons, acceptedChats),
+      names: pigeonNames.map((r) => r.name),
+      hunger: {
+        total: hungerRows.length,
+        avgHunger: hungerRows.length > 0 ? Math.round(hungerSum / hungerRows.length) : 0,
+        bands: (['content', 'hungry', 'desperate'] as const).map((key) => ({ key, count: bandCounts[key] })),
+      },
+    },
+    interactions: {
+      reactions: num(interactionRow?.reactions),
+      pins: num(interactionRow?.pins),
+      bookmarks: num(interactionRow?.bookmarks),
+    },
+    safety: {
+      blocks: num(interactionRow?.blocks),
+      reportsTotal: num(interactionRow?.reports_total),
+      reportsOpen: num(interactionRow?.reports_open),
+      reportsReviewed: num(interactionRow?.reports_reviewed),
+      reportsDismissed: num(interactionRow?.reports_dismissed),
+    },
+    personalities: PIGEON_PERSONALITIES.map((key) => ({ key, count: personalityMap.get(key) ?? 0 })),
+    stickers: [...MESSAGE_STICKERS]
+      .map((key) => ({ key, count: stickerMap.get(key) ?? 0 }))
+      .sort((a, b) => b.count - a.count),
+    reportReasons: REPORT_REASONS.map((key) => ({ key, count: reasonMap.get(key) ?? 0 })),
+    trends: {
+      messages: days.map((date) => {
+        const row = messageByDay.get(date);
+        return {
+          date,
+          total: num(row?.total),
+          human: num(row?.human),
+          pigeon: num(row?.pigeon),
+        };
+      }),
+      users: days.map((date) => ({ date, count: usersByDay.get(date) ?? 0 })),
+    },
+  };
+}

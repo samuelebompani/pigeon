@@ -90,3 +90,20 @@ test('pipStyle recolours and hides layers without mutating the source', () => {
   assert.ok(shod.layers.some((l: any) => l.nm === 'acc_skates'));
   assert.ok(!shod.layers.some((l: any) => l.nm === 'toes')); // shoes on: toes hidden
 });
+
+test('pipStyle always puts skates on when Pip is skating', () => {
+  const json = {
+    nm: 'Pip skate',
+    layers: [
+      { nm: 'body', shapes: [] },
+      { nm: 'acc_shoes', hd: true, shapes: [] },
+      { nm: 'acc_heels', hd: true, shapes: [] },
+      { nm: 'acc_skates', hd: true, shapes: [] },
+      { nm: 'toes', shapes: [] },
+    ],
+  };
+  const skating = pipStyle(json, { accessories: ['shoes'] });
+  assert.ok(skating.layers.some((l: any) => l.nm === 'acc_skates' && !l.hd));
+  assert.ok(!skating.layers.some((l: any) => l.nm === 'acc_shoes'));
+  assert.ok(!skating.layers.some((l: any) => l.nm === 'toes'));
+});

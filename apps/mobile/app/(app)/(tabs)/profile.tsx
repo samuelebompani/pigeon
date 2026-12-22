@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -24,6 +23,7 @@ import { Screen } from '../../../src/components/Screen';
 import { Avatar } from '../../../src/components/Avatar';
 import { Button } from '../../../src/components/Button';
 import { Field } from '../../../src/components/Field';
+import { KeyboardScrollView } from '../../../src/components/KeyboardScrollView';
 import { LangToggle } from '../../../src/components/AuthShell';
 import { api } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
@@ -263,7 +263,7 @@ export default function ProfileScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <KeyboardScrollView keyboardInputOffset={72} contentContainerStyle={styles.scroll}>
         <View style={styles.topBar}>
           <Text style={styles.title}>{t('profile.title')}</Text>
           <LangToggle />
@@ -277,6 +277,27 @@ export default function ProfileScreen() {
             <Text style={styles.mutedSmall}>{t('brand.tag')}</Text>
           </View>
         </View>
+
+        {/* Admin dashboard link (only for administrators) */}
+        {user.isAdmin ? (
+          <Pressable
+            onPress={() => router.push('/admin' as never)}
+            style={({ pressed }) => [styles.adminCard, pressed ? { backgroundColor: colors.primarySoft } : null]}
+            accessibilityRole="button"
+            accessibilityLabel={t('admin.title')}
+          >
+            <View style={styles.adminIcon}>
+              <Ionicons name="shield-checkmark-outline" size={20} color={colors.primaryDeep} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.adminTitle}>{t('admin.title')}</Text>
+              <Text style={styles.mutedSmall} numberOfLines={1}>
+                {t('admin.subtitle')}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+          </Pressable>
+        ) : null}
 
         {/* Account */}
         <View style={styles.card}>
@@ -538,7 +559,7 @@ export default function ProfileScreen() {
           left={<Ionicons name="log-out-outline" size={18} color={colors.textStrong} />}
         />
         <View style={{ height: 24 }} />
-      </ScrollView>
+      </KeyboardScrollView>
     </Screen>
   );
 }
@@ -558,6 +579,26 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   identityName: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong },
+  adminCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  adminIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+  },
+  adminTitle: { fontFamily: fonts.display, fontSize: 16, color: colors.textStrong },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,

@@ -17,9 +17,16 @@ export function pipStyle(json: any, { color = "grigio", eyes, food, accessories 
     if (o.ty === "gf") { const k = o.g.k.k; for (let i = 0; i < o.g.p; i++) { const q = map[key(k.slice(4 * i + 1, 4 * i + 4))]; if (q) k.splice(4 * i + 1, 3, ...q); } }
     Object.values(o).forEach(paint);
   };
+  // On the skating animation Pip always wears ice skates, whatever footwear was picked.
+  const skating = /skate/i.test(String(d.nm ?? "")) || d.layers.some((l: any) => l.nm === "ice");
   d.layers.forEach((l: any) => {
     if (food && l.nm.startsWith("food_")) l.hd = l.nm !== "food_" + food;
-    if (l.nm.startsWith("acc_")) { if (accessories) l.hd = !accessories.includes(l.nm.slice(4)); }
+    if (l.nm.startsWith("acc_")) {
+      const acc = l.nm.slice(4);
+      if (skating && acc === "skates") l.hd = false;
+      else if (skating && (acc === "shoes" || acc === "heels")) l.hd = true;
+      else if (accessories) l.hd = !accessories.includes(acc);
+    }
     else if (!/^(food_|cloud|heart|note|z|tears|book|ice)/.test(l.nm)) paint(l.shapes);
   });
   // with footwear on, the toes stay inside the shoe

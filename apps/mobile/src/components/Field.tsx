@@ -1,6 +1,15 @@
-import React from 'react';
-import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import React, { useRef } from 'react';
+import {
+  Keyboard,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type TextInputInstance,
+  type TextInputProps,
+} from 'react-native';
 import { colors, fonts, radius } from '../theme';
+import { useKeyboardScrollToInput } from './KeyboardScrollView';
 
 type FieldProps = TextInputProps & {
   label?: string;
@@ -9,16 +18,24 @@ type FieldProps = TextInputProps & {
   right?: React.ReactNode;
 };
 
-export function Field({ label, hint, error, right, style, multiline, ...rest }: FieldProps) {
+export function Field({ label, hint, error, right, style, multiline, onFocus, ...rest }: FieldProps) {
+  const inputRef = useRef<TextInputInstance>(null);
+  const scrollToInput = useKeyboardScrollToInput();
   return (
     <View style={styles.wrap}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <View style={[styles.inputRow, multiline ? styles.inputRowMultiline : null, error ? styles.inputError : null]}>
         <TextInput
+          ref={inputRef}
           placeholderTextColor={colors.faint}
           style={[styles.input, multiline ? styles.multiline : null, style]}
           multiline={multiline}
           {...rest}
+          onFocus={(event) => {
+            onFocus?.(event);
+            // If the keyboard is already open, keyboardWillShow/DidShow won't fire again.
+            if (Keyboard.isVisible()) scrollToInput?.(inputRef.current);
+          }}
         />
         {right ? <View style={styles.right}>{right}</View> : null}
       </View>

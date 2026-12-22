@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -22,6 +21,7 @@ import { Avatar } from '../../../src/components/Avatar';
 import { Pip } from '../../../src/components/Pip';
 import { Button } from '../../../src/components/Button';
 import { Field } from '../../../src/components/Field';
+import { KeyboardScrollView } from '../../../src/components/KeyboardScrollView';
 import { HungerBar } from '../../../src/components/HungerBar';
 import { api } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
@@ -171,7 +171,7 @@ export default function HomeScreen() {
 
   return (
     <Screen>
-      <ScrollView
+      <KeyboardScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={
           <RefreshControl
@@ -424,7 +424,7 @@ export default function HomeScreen() {
             />
           ))}
         </View>
-      </ScrollView>
+      </KeyboardScrollView>
     </Screen>
   );
 }

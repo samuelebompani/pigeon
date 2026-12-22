@@ -1,8 +1,9 @@
 import React from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, radius, shadow } from '../theme';
 import { useI18n } from '../i18n';
+import { KeyboardScrollView } from './KeyboardScrollView';
 import { Pip } from './Pip';
 import { Screen } from './Screen';
 
@@ -44,43 +45,38 @@ export function AuthShell({
   const insets = useSafeAreaInsets();
   return (
     <Screen maxWidth={480} tone="clear" edges={['left', 'right']}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <KeyboardScrollView
+        keyboardInputOffset={72}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 },
+        ]}
       >
-        <ScrollView
-          contentContainerStyle={[
-            styles.scroll,
-            { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 },
-          ]}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.topRow}>
-            <View style={styles.brandRow}>
-              <Pip animation="idle" size={64} />
-              <View>
-                <Text style={styles.brand}>{t('app.name')}</Text>
-                <Text style={styles.tag}>{t('brand.tag')}</Text>
-              </View>
-            </View>
-            <LangToggle />
-          </View>
-
-          <View style={styles.hero}>
-            <Pip animation="happy" size={132} />
-            <Text style={styles.title}>{title}</Text>
-            <Text style={styles.subtitle}>{subtitle}</Text>
-            <View style={styles.badges}>
-              <Badge label={t('auth.badge.chat')} />
-              <Badge label={t('auth.badge.pigeon')} />
-              <Badge label={t('auth.badge.free')} />
+        <View style={styles.topRow}>
+          <View style={styles.brandRow}>
+            <Pip animation="idle" size={64} />
+            <View>
+              <Text style={styles.brand}>{t('app.name')}</Text>
+              <Text style={styles.tag}>{t('brand.tag')}</Text>
             </View>
           </View>
+          <LangToggle />
+        </View>
 
-          <View style={styles.card}>{children}</View>
-          {footer ? <View style={styles.footer}>{footer}</View> : null}
-        </ScrollView>
-      </KeyboardAvoidingView>
+        <View style={styles.hero}>
+          <Pip animation="happy" size={132} />
+          <Text style={styles.title}>{title}</Text>
+          <Text style={styles.subtitle}>{subtitle}</Text>
+          <View style={styles.badges}>
+            <Badge label={t('auth.badge.chat')} />
+            <Badge label={t('auth.badge.pigeon')} />
+            <Badge label={t('auth.badge.free')} />
+          </View>
+        </View>
+
+        <View style={styles.card}>{children}</View>
+        {footer ? <View style={styles.footer}>{footer}</View> : null}
+      </KeyboardScrollView>
     </Screen>
   );
 }
@@ -94,7 +90,6 @@ function Badge({ label }: { label: string }) {
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   scroll: { paddingHorizontal: 22, gap: 18 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -99,6 +99,7 @@ import {
   stylePigeon,
 } from './pigeon-service';
 import { disconnectUser, sendToUser } from './realtime';
+import { buildAdminStats } from './admin-stats';
 
 export const api = new Hono<AppEnv>();
 
@@ -507,6 +508,14 @@ api.get('/api/users/:username', async (c) => {
 api.get('/api/home', async (c) => {
   const user = c.get('user');
   return c.json(await buildHome(user.id));
+});
+
+// --- Admin (aggregated, anonymised statistics; is_admin only) -----------------------
+
+api.get('/api/admin/stats', async (c) => {
+  const user = c.get('user');
+  if (!user.is_admin) throw forbidden('admin.required');
+  return c.json(await buildAdminStats());
 });
 
 // --- Chat requests ------------------------------------------------------------------
