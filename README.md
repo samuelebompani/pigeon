@@ -173,23 +173,14 @@ The e2e suite needs the dev database and API running (`docker compose up -d db`,
 
 ## Production build & deploy
 
-**Everything with Docker** (Postgres + API):
+**Development-style compose** (Postgres + API only, port 4000 exposed):
 
 ```bash
 cp .env.example .env       # set a strong JWT_SECRET
 docker compose up -d --build
 ```
 
-The API container runs the bundled `server.cjs` (single file, only `pg` external) on port 4000.
-
-**Web app** (static SPA):
-
-```bash
-EXPO_PUBLIC_API_URL=https://api.your-domain.example npm run export:web -w @pigeon/mobile
-# serves apps/mobile/dist/ — host it on any static host with SPA fallback to index.html
-```
-
-`dist/lottie/*.json` are fetched on demand, keeping the main JS bundle under 1 MB. Add your web origin to `CORS_ORIGINS` on the API.
+The API container runs the bundled `server.cjs` (single file, only `pg` external) on port 4000. For a real deployment with HTTPS and the web app, use `docker-compose.prod.yml` as described above.
 
 **Android / iOS** (EAS Build):
 
@@ -199,15 +190,90 @@ npx eas-cli build --platform android
 npx eas-cli build --platform ios
 ```
 
-Set `EXPO_PUBLIC_API_URL` in the EAS build profile environment (or `.env`), configure `extra.eas.projectId` for push, and use HTTPS in production (required by both app stores and for push).
+Set `EXPO_PUBLIC_API_URL` in the EAS build profile environment (or `.env`) to your HTTPS API origin, configure `extra.eas.projectId` for push, and use HTTPS in production (required by both app stores and for push).
 
 ---
+
+### Single-box VPS deploy (recommended)
+
+One fresh VPS (2 vCPU / 4 GB RAM is plenty, e.g. Debian 12 or Ubuntu 24.04) runs everything with `docker-compose.prod.yml`:
+
+- **web** — Caddy on ports 80/443: automatic Let's Encrypt HTTPS, serves the Expo web build, reverse-proxies `/api/*` and `/ws` to the API (WebSocket upgrade included)
+- **server** — the bundled Node API + WebSocket + pigeon ticker (internal port 4000, not exposed)
+- **db** — Postgres 16 with a persistent `pgdata` volume (not exposed)
+
+**1. Bootstrap the server (once, as root over SSH)**
+
+```bash
+scp deploy/setup-vps.sh root@SERVER_IP:/root/
+ssh root@SERVER_IP 'bash setup-vps.sh'
+```
+
+This installs Docker + Compose, enables a UFW firewall (SSH, 80, 443), creates `/opt/pigeon/.env` with a random `JWT_SECRET` and `DB_PASSWORD`, and prints a free temporary hostname you can use immediately: `http://<SERVER_IP>.sslip.io` → use `<SERVER_IP>.sslip.io` (a real domain later is just a DNS A/AAAA record to the VPS IP).
+
+**2. Set the hostname**
+
+```bash
+ssh root@SERVER_IP 'nano /opt/pigeon/.env'   # DOMAIN=203.0.113.10.sslip.io  (no https://, no trailing slash)
+```
+
+**3. Deploy from your computer (repo root)**
+
+```bash
+deploy/deploy.sh root@SERVER_IP
+```
+
+It uploads the project via tar-over-SSH (never touching `/opt/pigeon/.env`), then runs `docker compose -f docker-compose.prod.yml up -d --build`. The first build takes a few minutes (it also builds the Expo web bundle). Open `https://<DOMAIN>` — Caddy obtains the certificate on the first request, so allow a few seconds.
+
+**4. Optional: auto-deploy on every push (GitHub Actions)**
+
+Create a dedicated SSH key and authorize it on the VPS:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/pigeon_deploy -N "" -C "github-actions-pigeon"
+ssh-copy-id -i ~/.ssh/pigeon_deploy.pub root@SERVER_IP
+```
+
+Then add these repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+| --- | --- |
+| `VPS_HOST` | server IP or hostname |
+| `VPS_USER` | `root` (or your sudo user) |
+| `VPS_SSH_KEY` | contents of `~/.ssh/pigeon_deploy` (private key) |
+| `VPS_PORT` | optional, default `22` |
+
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs typecheck + unit tests on Node 22 and then uploads + rebuilds on the VPS on every push to `master` (or manually from Actions → Deploy VPS → Run workflow).
+
+**Operations**
+
+```bash
+ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml ps'
+ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml logs -f server'
+ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml exec -T db pg_dump -U pigeon pigeon > /root/pigeon-backup.sql'
+# restore: docker compose ... exec -T db psql -U pigeon pigeon < /root/pigeon-backup.sql
+```
+
+- The server `.env` (`/opt/pigeon/.env`) holds `DOMAIN`, `JWT_SECRET`, `DB_PASSWORD`, optionally `PIGEON_TICK_MS`, `CORS_ORIGINS`. It is never overwritten by deploys; keep a copy somewhere safe.
+- Native apps (Android/iOS) should be built with `EXPO_PUBLIC_API_URL=https://<DOMAIN>`.
+- Certificates live in the `pigeon_caddy_data` volume; Postgres data in `pigeon_pgdata`.
+- Without a domain, `<IP>.sslip.io` resolves to your IP and works with Let's Encrypt, so HTTPS (required for push) works from day one.
+
+### Manual static build
+
+If you prefer to host the web app separately (e.g. on Netcup Webhosting while the API runs here), see `npm run export:web -w @pigeon/mobile` above: set `EXPO_PUBLIC_API_URL=https://api.your-domain.example`, upload `apps/mobile/dist/` to your web root with SPA fallback to `index.html`, and add the web origin to `CORS_ORIGINS`.
 
 ## Project structure
 
 ```
 package.json                 npm workspaces (packages/*, apps/*)
-docker-compose.yml           Postgres 16 + API container (project name: pigeon)
+docker-compose.yml           dev stack: Postgres 16 + API (port 4000)
+docker-compose.prod.yml      production stack: Postgres + API + Caddy (HTTPS + web app)
+deploy/
+  setup-vps.sh               one-time VPS bootstrap (Docker, UFW, /opt/pigeon/.env)
+  deploy.sh                  manual deploy from your computer over SSH
+  Caddyfile                  HTTPS, static web with SPA fallback, /api + /ws proxy
+.github/workflows/deploy.yml typecheck + tests, then auto-deploy to the VPS on push
 packages/shared/             Used by server AND app
   src/constants.ts           limits, stickers, reactions, pigeon names/colours/foods/accessories
   src/pigeon.ts              hunger, bands, coo phrases, style normalisation (pure, tested)

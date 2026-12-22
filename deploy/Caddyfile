@@ -1,0 +1,33 @@
+# Caddy: automatic HTTPS (Let's Encrypt) + static Expo web build + API/WebSocket reverse proxy.
+# DOMAIN is injected by docker-compose.prod.yml, e.g. "pigeon.example.com" (or "203.0.113.5.sslip.io").
+{$DOMAIN} {
+	encode zstd gzip
+
+	# REST API
+	handle /api/* {
+		reverse_proxy server:4000
+	}
+
+	# WebSocket (Caddy upgrades the connection automatically)
+	handle /ws {
+		reverse_proxy server:4000
+	}
+
+	# Pip animations are content-addressed by name; cache them for a week.
+	@lottie path /lottie/*.json
+	header @lottie Cache-Control "public, max-age=604800"
+
+	# Expo web app: SPA fallback to index.html for client-side routes (/chat/12, /nest/12, ...)
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

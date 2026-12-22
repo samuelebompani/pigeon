@@ -1,0 +1,60 @@
+# Production stack for a single VPS: Postgres + API/WebSocket + Caddy (HTTPS + static web).
+# Put DOMAIN, JWT_SECRET and DB_PASSWORD in /opt/pigeon/.env on the server.
+# Usage: docker compose -f docker-compose.prod.yml up -d --build
+name: pigeon
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pigeon
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: pigeon
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pigeon -d pigeon"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgres://pigeon:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/pigeon
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      PIGEON_TICK_MS: ${PIGEON_TICK_MS:-20000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/mobile/Dockerfile
+      args:
+        EXPO_PUBLIC_API_URL: https://${DOMAIN:?set DOMAIN in .env}
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - server
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

@@ -6,8 +6,5 @@ node_modules
 .gitignore
 .env
 *.log
-apps/mobile/assets
-apps/mobile/public
-apps/mobile/dist
-apps/server/test
 README.md
+apps/server/test
