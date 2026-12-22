@@ -2,7 +2,8 @@ import type { PigeonAnimation } from '@pigeon/shared';
 
 // Static registry so Metro bundles every Lottie file for native and web.
 // (If bundle size becomes a concern, lazy-load via fetch on web instead.)
-export const PIP_ANIMATIONS: Record<PigeonAnimation, unknown> = {
+// 'flies-around' is kept so old chat messages using the retired sticker still render.
+export const PIP_ANIMATIONS: Record<PigeonAnimation | 'flies-around', unknown> = {
   idle: require('../assets/lottie/pip-idle.json'),
   walk: require('../assets/lottie/pip-walk.json'),
   peck: require('../assets/lottie/pip-peck.json'),

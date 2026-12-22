@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -45,6 +47,8 @@ const FOOD_EMOJI: Record<string, string> = {
   semi: '🌻',
 };
 
+const ROAM_DISTANCE = 28;
+
 export default function NestScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const chatId = Number(params.id);
@@ -61,8 +65,13 @@ export default function NestScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
+  const [roaming, setRoaming] = useState(false);
+  const [facingLeft, setFacingLeft] = useState(false);
 
   const animTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roamTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roamX = useRef(new Animated.Value(0)).current;
+  const roamPos = useRef(0);
   // Style edits are applied optimistically and sent serially, coalescing rapid taps.
   const styleQueueRef = useRef<{ running: boolean; pending: PigeonStyle | null }>({ running: false, pending: null });
   const styleRef = useRef<PigeonStyle | null>(null);
@@ -207,7 +216,50 @@ export default function NestScreen() {
     return 'idle';
   }, [pigeon]);
 
-  const displayAnimation = previewAnim ?? baseAnimation;
+  const canRoam = Boolean(pigeon && pigeon.status === 'active' && baseAnimation !== 'sad' && !previewAnim);
+
+  // Pip occasionally strolls left and right around the nest.
+  useEffect(() => {
+    if (!canRoam) {
+      if (roamTimer.current) clearTimeout(roamTimer.current);
+      roamTimer.current = null;
+      roamX.stopAnimation();
+      roamX.setValue(0);
+      roamPos.current = 0;
+      setRoaming(false);
+      setFacingLeft(false);
+      return;
+    }
+    let cancelled = false;
+    const schedule = (delay: number) => {
+      if (roamTimer.current) clearTimeout(roamTimer.current);
+      roamTimer.current = setTimeout(() => {
+        if (cancelled) return;
+        const target = roamPos.current > 0 ? -ROAM_DISTANCE : ROAM_DISTANCE;
+        setFacingLeft(target < 0);
+        setRoaming(true);
+        Animated.timing(roamX, {
+          toValue: target,
+          duration: 3400,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }).start(({ finished }) => {
+          if (cancelled || !finished) return;
+          roamPos.current = target;
+          setRoaming(false);
+          schedule(4500 + Math.random() * 4500);
+        });
+      }, delay);
+    };
+    schedule(4500 + Math.random() * 4000);
+    return () => {
+      cancelled = true;
+      if (roamTimer.current) clearTimeout(roamTimer.current);
+      roamX.stopAnimation();
+    };
+  }, [canRoam, roamX]);
+
+  const displayAnimation: PigeonAnimation = previewAnim ?? (roaming ? 'walk' : baseAnimation);
 
   if (loading && !chat) {
     return (
@@ -337,7 +389,11 @@ export default function NestScreen() {
             {/* Hero */}
             <View style={styles.heroCard}>
               <View style={styles.pipStage}>
-                <Pip animation={displayAnimation} size={230} style={style} />
+                <Animated.View style={{ transform: [{ translateX: roamX }] }}>
+                  <View style={{ transform: [{ scaleX: facingLeft ? -1 : 1 }] }}>
+                    <Pip animation={displayAnimation} size={200} style={style} />
+                  </View>
+                </Animated.View>
               </View>
               <Text style={styles.name}>{name}</Text>
               <View style={styles.chipRow}>
@@ -537,8 +593,8 @@ const styles = StyleSheet.create({
     ...shadow.sm,
   },
   pipStage: {
-    width: 240,
-    height: 240,
+    width: '100%',
+    height: 220,
     alignItems: 'center',
     justifyContent: 'center',
     marginVertical: -6,

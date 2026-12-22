@@ -19,7 +19,7 @@
     "android": {
       "package": "com.pigeon.app",
       "adaptiveIcon": {
-        "backgroundColor": "#eef0f2",
+        "backgroundColor": "#4a6b83",
         "foregroundImage": "./assets/adaptive-icon.png"
       }
     },

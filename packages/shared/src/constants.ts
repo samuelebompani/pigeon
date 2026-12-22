@@ -10,7 +10,7 @@ export const DISAPPEARING_OPTIONS = [0, 300, 3600, 86400, 604800] as const;
 
 export const MESSAGE_STICKERS = [
   'idle', 'fly', 'peck', 'coo', 'turn', 'walk',
-  'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
+  'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat',
 ] as const;
 export type Sticker = (typeof MESSAGE_STICKERS)[number];
 
