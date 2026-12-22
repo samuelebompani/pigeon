@@ -2,6 +2,7 @@
 # Manual deploy from your computer: copies the repo to the VPS and rebuilds the stack.
 # Usage: deploy/deploy.sh root@SERVER_IP
 # Optional env: REMOTE_DIR (default /opt/pigeon), SSH_KEY (path to private key), SSH_PORT (default 22)
+# Safe to run at the same time as a GitHub Actions deploy: both share an flock on the server.
 set -euo pipefail
 
 TARGET="${1:?usage: deploy/deploy.sh user@host}"
@@ -12,13 +13,13 @@ if [ -n "${SSH_KEY:-}" ]; then
   SSH_ARGS+=(-i "$SSH_KEY")
 fi
 
-echo "==> Uploading project files to $TARGET:$REMOTE_DIR"
+echo "==> Uploading project files and deploying to $TARGET:$REMOTE_DIR"
+# Everything (extract + build + restart) runs under a server-side lock so concurrent
+# deploys (manual + GitHub Actions) queue up instead of colliding on container names.
 tar --exclude-vcs \
     --exclude='./node_modules' --exclude='*/node_modules' \
     --exclude='*/dist' --exclude='./.expo' --exclude='*/.expo' \
     --exclude='./.env' --exclude='./apps/server/.env' --exclude='./apps/mobile/.env' \
     --exclude='*.log' \
-    -czf - . | ssh "${SSH_ARGS[@]}" "$TARGET" "mkdir -p '$REMOTE_DIR' && tar -xzf - -C '$REMOTE_DIR'"
-
-echo "==> Building and starting containers"
-ssh "${SSH_ARGS[@]}" "$TARGET" "cd '$REMOTE_DIR' && docker compose -f docker-compose.prod.yml up -d --build && docker compose -f docker-compose.prod.yml ps"
+    -czf - . | ssh "${SSH_ARGS[@]}" "$TARGET" \
+  "flock /tmp/pigeon-deploy.lock bash -c 'mkdir -p \"$REMOTE_DIR\" && tar -xzf - -C \"$REMOTE_DIR\" && bash \"$REMOTE_DIR/deploy/remote-deploy.sh\"'"
