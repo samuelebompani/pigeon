@@ -1,0 +1,21 @@
+{
+  "name": "pigeon",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w @pigeon/server",
+    "dev:mobile": "npm run start -w @pigeon/mobile",
+    "build:server": "npm run build -w @pigeon/server",
+    "build:web": "npm run export:web -w @pigeon/mobile",
+    "typecheck": "npm run typecheck -w @pigeon/shared && npm run typecheck -w @pigeon/server && npm run typecheck -w @pigeon/mobile",
+    "test": "npm run test -w @pigeon/shared && npm run test -w @pigeon/server",
+    "test:e2e": "npm run test:e2e -w @pigeon/server"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

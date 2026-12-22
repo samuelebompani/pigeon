@@ -1,0 +1,62 @@
+// Small in-memory sliding-window limiter. Good enough for a single-node server;
+// swap for Redis if you ever run several instances.
+
+type Bucket = number[];
+
+const buckets = new Map<string, Bucket>();
+const FAILURES = new Map<string, number[]>();
+
+let lastSweep = Date.now();
+function sweep(now: number) {
+  if (now - lastSweep < 60_000) return;
+  lastSweep = now;
+  for (const [key, list] of buckets) {
+    const keep = list.filter((t) => now - t < 24 * 3600_000);
+    if (keep.length === 0) buckets.delete(key);
+    else buckets.set(key, keep);
+  }
+  for (const [key, list] of FAILURES) {
+    const keep = list.filter((t) => now - t < 15 * 60_000);
+    if (keep.length === 0) FAILURES.delete(key);
+    else FAILURES.set(key, keep);
+  }
+}
+
+/** Returns true when the action is still within `limit` hits per `windowMs`. */
+export function withinLimit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
+  sweep(now);
+  const list = (buckets.get(key) ?? []).filter((t) => now - t < windowMs);
+  buckets.set(key, list);
+  return list.length < limit;
+}
+
+export function recordHit(key: string, now = Date.now()): void {
+  const list = buckets.get(key) ?? [];
+  list.push(now);
+  buckets.set(key, list);
+}
+
+const LOGIN_MAX_FAILURES = 5; // per username
+const LOGIN_MAX_FAILURES_PER_IP = 25; // shared NATs would otherwise lock everyone out
+const LOGIN_WINDOW_MS = 15 * 60_000;
+
+function failureCount(key: string, now: number): number {
+  return (FAILURES.get(key) ?? []).filter((t) => now - t < LOGIN_WINDOW_MS).length;
+}
+
+export function loginBlocked(ip: string, username: string, now = Date.now()): boolean {
+  return failureCount(`user:${username.toLowerCase()}`, now) >= LOGIN_MAX_FAILURES
+    || failureCount(`ip:${ip}`, now) >= LOGIN_MAX_FAILURES_PER_IP;
+}
+
+export function recordLoginFailure(ip: string, username: string, now = Date.now()): void {
+  for (const key of [`ip:${ip}`, `user:${username.toLowerCase()}`]) {
+    const list = (FAILURES.get(key) ?? []).filter((t) => now - t < LOGIN_WINDOW_MS);
+    list.push(now);
+    FAILURES.set(key, list);
+  }
+}
+
+export function clearLoginFailures(username: string): void {
+  FAILURES.delete(`user:${username.toLowerCase()}`);
+}

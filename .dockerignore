@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+**/dist
+**/.expo
+.git
+.gitignore
+.env
+*.log
+apps/mobile/assets
+apps/mobile/public
+apps/mobile/dist
+apps/server/test
+README.md
