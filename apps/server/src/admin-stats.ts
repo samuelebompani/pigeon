@@ -2,6 +2,9 @@ import {
   currentHunger,
   hungerBand,
   MESSAGE_STICKERS,
+  PIGEON_COLORS,
+  PIGEON_EYE_COLORS,
+  PIGEON_FOODS,
   PIGEON_PERSONALITIES,
   REPORT_REASONS,
   type AdminStats,
@@ -80,10 +83,25 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
                 FILTER (WHERE user_id IS NOT NULL AND deleted_at IS NULL AND expired_at IS NULL)), 0)::int AS avg_length
          FROM messages`,
     ),
-    one<{ total: number; active: number; pending: number }>(
+    one<{
+      total: number; active: number; pending: number; new_7d: number; new_30d: number;
+      avg_age_days: number; with_accessories: number; spoke_24h: number; spoke_7d: number;
+      never_spoke: number; without_pigeon: number;
+    }>(
       `SELECT COUNT(*)::int AS total,
               COUNT(*) FILTER (WHERE status = 'active')::int AS active,
-              COUNT(*) FILTER (WHERE status = 'pending')::int AS pending
+              COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+              COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_7d,
+              COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '30 days')::int AS new_30d,
+              COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (NOW() - created_at)) / 86400)
+                FILTER (WHERE status = 'active')), 0)::int AS avg_age_days,
+              COUNT(*) FILTER (WHERE status = 'active' AND accessories IS NOT NULL AND accessories <> '')::int AS with_accessories,
+              COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at >= NOW() - INTERVAL '24 hours')::int AS spoke_24h,
+              COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at >= NOW() - INTERVAL '7 days')::int AS spoke_7d,
+              COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at IS NULL)::int AS never_spoke,
+              (SELECT COUNT(*)::int FROM chats c
+                 LEFT JOIN pigeons p ON p.chat_id = c.id
+                WHERE c.status = 'accepted' AND p.id IS NULL) AS without_pigeon
          FROM pigeons`,
     ),
   ]);
@@ -95,8 +113,13 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
     stickerRows,
     reasonRows,
     hungerRows,
+    colorRows,
+    eyeRows,
+    foodRows,
+    accessoryRows,
     messageTrendRows,
     userTrendRows,
+    pigeonTrendRows,
   ] = await Promise.all([
     one<{
       reactions: number; pins: number; bookmarks: number; blocks: number; reports_total: number;
@@ -130,6 +153,24 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
     query<{ hunger: number; hunger_updated_at: Date }>(
       "SELECT hunger, hunger_updated_at FROM pigeons WHERE status = 'active'",
     ),
+    query<{ key: string; count: number }>(
+      "SELECT color AS key, COUNT(*)::int AS count FROM pigeons WHERE status = 'active' GROUP BY color",
+    ),
+    query<{ key: string; count: number }>(
+      `SELECT COALESCE(NULLIF(eyes, ''), 'default') AS key, COUNT(*)::int AS count
+         FROM pigeons WHERE status = 'active' GROUP BY 1`,
+    ),
+    query<{ key: string; count: number }>(
+      "SELECT food AS key, COUNT(*)::int AS count FROM pigeons WHERE status = 'active' GROUP BY food",
+    ),
+    query<{ key: string; count: number }>(
+      `SELECT acc AS key, COUNT(*)::int AS count
+         FROM pigeons,
+              LATERAL unnest(string_to_array(COALESCE(accessories, ''), ',')) AS acc
+        WHERE status = 'active' AND acc <> ''
+        GROUP BY acc
+        ORDER BY count DESC, acc ASC`,
+    ),
     query<{ day: string; total: number; human: number; pigeon: number }>(
       `SELECT to_char(created_at, 'YYYY-MM-DD') AS day,
               COUNT(*)::int AS total,
@@ -145,6 +186,12 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
         WHERE created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
         GROUP BY 1`,
     ),
+    query<{ day: string; count: number }>(
+      `SELECT to_char(created_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
+         FROM pigeons
+        WHERE status = 'active' AND created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
+        GROUP BY 1`,
+    ),
   ]);
 
   const totalUsers = num(users?.total);
@@ -154,20 +201,38 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
 
   // Hunger distribution is computed at read time, like everywhere else in the app.
   const bandCounts: Record<'content' | 'hungry' | 'desperate', number> = { content: 0, hungry: 0, desperate: 0 };
+  const hungerBuckets = [
+    { key: '0-19', count: 0 },
+    { key: '20-39', count: 0 },
+    { key: '40-59', count: 0 },
+    { key: '60-79', count: 0 },
+    { key: '80-100', count: 0 },
+  ];
   let hungerSum = 0;
+  let minHunger = hungerRows.length > 0 ? 100 : 0;
+  let maxHunger = 0;
   for (const row of hungerRows) {
     const hunger = currentHunger(row.hunger, row.hunger_updated_at, nowMs);
     bandCounts[hungerBand(hunger)] += 1;
+    hungerBuckets[Math.min(4, Math.floor(hunger / 20))].count += 1;
     hungerSum += hunger;
+    minHunger = Math.min(minHunger, hunger);
+    maxHunger = Math.max(maxHunger, hunger);
   }
 
   const personalityMap = new Map(personalityRows.map((r) => [r.personality, num(r.count)]));
   const stickerMap = new Map(stickerRows.map((r) => [r.sticker, num(r.count)]));
   const reasonMap = new Map(reasonRows.map((r) => [r.reason, num(r.count)]));
+  const colorMap = new Map(colorRows.map((r) => [r.key, num(r.count)]));
+  const eyeMap = new Map(eyeRows.map((r) => [r.key, num(r.count)]));
+  const foodMap = new Map(foodRows.map((r) => [r.key, num(r.count)]));
+  const accessoryTotal = accessoryRows.reduce((sum, r) => sum + num(r.count), 0);
+  const withAccessories = num(pigeons?.with_accessories);
 
   const days = lastDays(14, nowMs);
   const messageByDay = new Map(messageTrendRows.map((r) => [r.day, r]));
   const usersByDay = new Map(userTrendRows.map((r) => [r.day, num(r.count)]));
+  const pigeonsByDay = new Map(pigeonTrendRows.map((r) => [r.day, num(r.count)]));
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
@@ -208,11 +273,40 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
       active: activePigeons,
       pending: num(pigeons?.pending),
       adoptionRate: pct(activePigeons, acceptedChats),
+      new7d: num(pigeons?.new_7d),
+      new30d: num(pigeons?.new_30d),
+      avgAgeDays: num(pigeons?.avg_age_days),
+      withoutPigeon: num(pigeons?.without_pigeon),
       names: pigeonNames.map((r) => r.name),
       hunger: {
         total: hungerRows.length,
         avgHunger: hungerRows.length > 0 ? Math.round(hungerSum / hungerRows.length) : 0,
+        minHunger,
+        maxHunger,
         bands: (['content', 'hungry', 'desperate'] as const).map((key) => ({ key, count: bandCounts[key] })),
+        histogram: hungerBuckets,
+      },
+      colors: PIGEON_COLORS
+        .map((key) => ({ key, count: colorMap.get(key) ?? 0 }))
+        .sort((a, b) => b.count - a.count),
+      eyes: ['default', ...PIGEON_EYE_COLORS]
+        .map((key) => ({ key, count: eyeMap.get(key) ?? 0 }))
+        .sort((a, b) => b.count - a.count),
+      foods: PIGEON_FOODS
+        .map((key) => ({ key, count: foodMap.get(key) ?? 0 }))
+        .sort((a, b) => b.count - a.count),
+      accessories: {
+        withAccessories,
+        coverageRate: pct(withAccessories, activePigeons),
+        avgPerPigeon: activePigeons > 0 ? Math.round((accessoryTotal / activePigeons) * 10) / 10 : 0,
+        popular: accessoryRows.map((r) => ({ key: r.key, count: num(r.count) })),
+      },
+      activity: {
+        spoke24h: num(pigeons?.spoke_24h),
+        spoke7d: num(pigeons?.spoke_7d),
+        neverSpoke: num(pigeons?.never_spoke),
+        messages: num(messages?.pigeon),
+        avgMessagesPerPigeon: activePigeons > 0 ? Math.round(num(messages?.pigeon) / activePigeons) : 0,
       },
     },
     interactions: {
@@ -243,6 +337,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
         };
       }),
       users: days.map((date) => ({ date, count: usersByDay.get(date) ?? 0 })),
+      pigeons: days.map((date) => ({ date, count: pigeonsByDay.get(date) ?? 0 })),
     },
   };
 }

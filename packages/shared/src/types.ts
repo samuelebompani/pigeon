@@ -203,11 +203,34 @@ export type AdminStats = {
     active: number;
     pending: number;
     adoptionRate: number;
+    new7d: number;
+    new30d: number;
+    avgAgeDays: number;
+    withoutPigeon: number;
     names: string[];
     hunger: {
       total: number;
       avgHunger: number;
+      minHunger: number;
+      maxHunger: number;
       bands: { key: 'content' | 'hungry' | 'desperate'; count: number }[];
+      histogram: AdminCount[];
+    };
+    colors: AdminCount[];
+    eyes: AdminCount[];
+    foods: AdminCount[];
+    accessories: {
+      withAccessories: number;
+      coverageRate: number;
+      avgPerPigeon: number;
+      popular: AdminCount[];
+    };
+    activity: {
+      spoke24h: number;
+      spoke7d: number;
+      neverSpoke: number;
+      messages: number;
+      avgMessagesPerPigeon: number;
     };
   };
   interactions: { reactions: number; pins: number; bookmarks: number };
@@ -224,6 +247,7 @@ export type AdminStats = {
   trends: {
     messages: AdminTrendPoint[];
     users: { date: string; count: number }[];
+    pigeons: { date: string; count: number }[];
   };
 };
 
