@@ -8,6 +8,7 @@ import { useI18n } from './i18n';
  * EAS Update (OTA): when the app starts or returns to the foreground, check for a
  * newer JS bundle for this native build's runtime version, download it and offer
  * a one-tap restart. Native-module changes still require a new build.
+ * Runs on cold start and whenever the app returns to the foreground (native only).
  */
 export function OtaUpdater() {
   const { showToast } = useToast();
