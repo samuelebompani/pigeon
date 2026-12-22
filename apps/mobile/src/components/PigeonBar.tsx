@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import { hungerBand, type PigeonAction, type PigeonState, type PublicUser } from '@pigeon/shared';
 import { api } from '../api';
 import { useErrorText, useI18n } from '../i18n';
@@ -8,6 +8,7 @@ import { colors, fonts } from '../theme';
 import { Button } from './Button';
 import { HungerBar } from './HungerBar';
 import { Pip } from './Pip';
+import { PERCH_PIP_SIZE, type PerchRect } from './FlyingPip';
 
 /**
  * Compact dovecote strip shown at the top of an accepted chat: adopt Pip,
@@ -19,17 +20,38 @@ export function PigeonBar({
   partner,
   onOpenNest,
   onActed,
+  flying = false,
+  onPerchRect,
 }: {
   chatId: number;
   pigeon: PigeonState | null;
   partner: PublicUser;
   onOpenNest: () => void;
   onActed?: (action: PigeonAction) => void;
+  flying?: boolean;
+  onPerchRect?: (rect: PerchRect | null) => void;
 }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const { showToast } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const [barLayout, setBarLayout] = useState<PerchRect | null>(null);
+  const [perchLayout, setPerchLayout] = useState<PerchRect | null>(null);
+
+  useEffect(() => {
+    if (pigeon?.status === 'active' && barLayout && perchLayout) {
+      onPerchRect?.({
+        x: barLayout.x + perchLayout.x,
+        y: barLayout.y + perchLayout.y,
+        width: perchLayout.width,
+        height: perchLayout.height,
+      });
+    } else {
+      onPerchRect?.(null);
+    }
+  }, [pigeon?.status, barLayout, perchLayout, onPerchRect]);
+
+  useEffect(() => () => onPerchRect?.(null), [onPerchRect]);
 
   const act = async (action: PigeonAction, successMessage?: string) => {
     if (busy) return;
@@ -121,10 +143,32 @@ export function PigeonBar({
   // Active pigeon.
   const name = pigeon.name ?? 'Pip';
   const band = hungerBand(pigeon.hunger);
+  const onBarLayout = (event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    setBarLayout({ x, y, width, height });
+  };
+  const onPerchLayout = (event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    setPerchLayout({ x, y, width, height });
+  };
   return (
-    <View style={styles.bar}>
-      <Pressable onPress={onOpenNest} accessibilityRole="button" hitSlop={6}>
-        <Pip animation="idle" size={46} style={pigeon.style} />
+    <View style={styles.bar} onLayout={onBarLayout}>
+      <Pressable
+        onPress={onOpenNest}
+        accessibilityRole="button"
+        accessibilityLabel={t('pigeon.nest')}
+        hitSlop={6}
+      >
+        <View style={styles.perch} onLayout={onPerchLayout}>
+          <View style={styles.perchRoof} />
+          <View style={styles.perchEave} />
+          <View style={[styles.perchPost, styles.perchPostLeft]} />
+          <View style={[styles.perchPost, styles.perchPostRight]} />
+          <View style={styles.perchBar} />
+          <View style={[styles.perchPip, flying ? styles.perchPipFlying : null]}>
+            <Pip animation="idle" size={PERCH_PIP_SIZE} style={pigeon.style} />
+          </View>
+        </View>
       </Pressable>
       <Pressable style={{ flex: 1, gap: 2 }} onPress={onOpenNest} accessibilityRole="button">
         <View style={styles.nameRow}>
@@ -164,11 +208,61 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 5,
     backgroundColor: colors.woodPale,
     borderBottomWidth: 1,
     borderBottomColor: colors.woodSoft,
   },
+  perch: { width: 58, height: 54 },
+  perchRoof: {
+    position: 'absolute',
+    top: 0,
+    left: 6,
+    width: 46,
+    height: 8,
+    borderTopLeftRadius: 7,
+    borderTopRightRadius: 7,
+    backgroundColor: colors.woodStrong,
+  },
+  perchEave: {
+    position: 'absolute',
+    top: 7,
+    left: 2,
+    width: 54,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.wood,
+  },
+  perchPost: {
+    position: 'absolute',
+    top: 10,
+    width: 3,
+    height: 36,
+    backgroundColor: colors.wood,
+  },
+  perchPostLeft: { left: 5 },
+  perchPostRight: { right: 5 },
+  perchBar: {
+    position: 'absolute',
+    top: 44,
+    left: 1,
+    width: 56,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.wood,
+    borderTopWidth: 2,
+    borderTopColor: '#b98a6c',
+  },
+  perchPip: {
+    position: 'absolute',
+    top: 4,
+    left: 9,
+    width: PERCH_PIP_SIZE,
+    height: PERCH_PIP_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  perchPipFlying: { opacity: 0 },
   barPending: { backgroundColor: colors.neckSoft, borderBottomColor: '#c9e3dd' },
   title: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.woodStrong },
   subtitle: { fontFamily: fonts.regular, fontSize: 11.5, color: colors.muted, lineHeight: 16 },

@@ -34,7 +34,7 @@ import { MessageBubble } from '../../../src/components/MessageBubble';
 import { Composer } from '../../../src/components/Composer';
 import { StickerPicker } from '../../../src/components/StickerPicker';
 import { PigeonBar } from '../../../src/components/PigeonBar';
-import { FlyingPip } from '../../../src/components/FlyingPip';
+import { FlyingPip, type PerchRect } from '../../../src/components/FlyingPip';
 import { api, ApiRequestError } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
@@ -77,6 +77,8 @@ export default function ChatScreen() {
   const [stickersOpen, setStickersOpen] = useState(false);
   const [stickerSending, setStickerSending] = useState(false);
   const [flyToken, setFlyToken] = useState(0);
+  const [perchRect, setPerchRect] = useState<PerchRect | null>(null);
+  const [pipFlying, setPipFlying] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -803,6 +805,7 @@ export default function ChatScreen() {
         </View>
       ) : null}
 
+      <View style={styles.flex}>
       {/* Dovecote strip */}
       {chat.rawStatus === 'accepted' && chat.status !== 'blocked' ? (
         <PigeonBar
@@ -811,6 +814,8 @@ export default function ChatScreen() {
           partner={partner}
           onOpenNest={() => router.push(`/nest/${chatId}` as never)}
           onActed={() => void load(false, true)}
+          flying={pipFlying}
+          onPerchRect={setPerchRect}
         />
       ) : null}
 
@@ -819,7 +824,6 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
         keyboardVerticalOffset={0}
       >
-        <View style={styles.flex}>
           <FlatList
             ref={listRef}
             data={reversed}
@@ -844,12 +848,6 @@ export default function ChatScreen() {
             }
             onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
           />
-          <FlyingPip
-            active={chat.rawStatus === 'accepted' && chat.status !== 'blocked' && pigeon?.status === 'active'}
-            style={pigeonStyle}
-            trigger={flyToken}
-          />
-        </View>
 
         {/* Footer: composer or contextual bar */}
         <View style={{ paddingBottom: Platform.OS === 'web' ? 10 : Math.max(insets.bottom, 8), backgroundColor: colors.surface }}>
@@ -896,6 +894,14 @@ export default function ChatScreen() {
           )}
         </View>
       </KeyboardAvoidingView>
+      <FlyingPip
+        active={chat.rawStatus === 'accepted' && chat.status !== 'blocked' && pigeon?.status === 'active'}
+        style={pigeonStyle}
+        trigger={flyToken}
+        origin={perchRect}
+        onFlyingChange={setPipFlying}
+      />
+      </View>
 
       {/* Long-press message actions */}
       <Sheet visible={selected !== null} onClose={() => setSelected(null)}>
