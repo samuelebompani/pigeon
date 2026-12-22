@@ -5,6 +5,9 @@ import {
   hungerAfterFeed,
   hungerBand,
   normalisePigeonStyle,
+  personalityProfile,
+  PIGEON_PERSONALITIES,
+  PIGEON_PERSONALITY_PROFILES,
   pickSpeechPhrase,
   speakGapSeconds,
   speechPhrases,
@@ -106,4 +109,30 @@ test('pipStyle always puts skates on when Pip is skating', () => {
   assert.ok(skating.layers.some((l: any) => l.nm === 'acc_skates' && !l.hd));
   assert.ok(!skating.layers.some((l: any) => l.nm === 'acc_shoes'));
   assert.ok(!skating.layers.some((l: any) => l.nm === 'toes'));
+});
+
+test('every personality has a complete behaviour profile', () => {
+  for (const personality of PIGEON_PERSONALITIES) {
+    const profile = PIGEON_PERSONALITY_PROFILES[personality];
+    assert.ok(profile);
+    assert.ok(profile.cooGapFactor > 0.5 && profile.cooGapFactor < 2);
+    assert.ok(profile.animationSpeed > 0.5 && profile.animationSpeed <= 1.5);
+    assert.ok(profile.idleAnimations.length >= 3);
+    assert.equal(profile.feedAnimations[profile.feedAnimations.length - 1], 'eat');
+    assert.ok(profile.flyAnimation);
+  }
+  // Unknown / missing personalities fall back safely.
+  assert.deepEqual(personalityProfile(null), PIGEON_PERSONALITY_PROFILES.chaotic);
+  assert.deepEqual(personalityProfile('nope'), PIGEON_PERSONALITY_PROFILES.chaotic);
+});
+
+test('personality affects how often Pip coos', () => {
+  const seed = 111;
+  const affectionate = speakGapSeconds('content', seed, 'affectionate');
+  const grumpy = speakGapSeconds('content', seed, 'grumpy');
+  const lazy = speakGapSeconds('content', seed, 'lazy');
+  const chaotic = speakGapSeconds('content', seed, 'chaotic');
+  assert.ok(lazy > grumpy && grumpy > affectionate && affectionate > chaotic);
+  // Without a personality the gap is unchanged (backward compatible).
+  assert.equal(speakGapSeconds('content', seed), speakGapSeconds('content', seed, null));
 });

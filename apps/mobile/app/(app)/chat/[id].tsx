@@ -35,6 +35,7 @@ import { MessageBubble } from '../../../src/components/MessageBubble';
 import { Composer } from '../../../src/components/Composer';
 import { StickerPicker } from '../../../src/components/StickerPicker';
 import { PigeonBar } from '../../../src/components/PigeonBar';
+import { PersonalityReveal } from '../../../src/components/PersonalityReveal';
 import { FlyingPip, type PerchRect } from '../../../src/components/FlyingPip';
 import { api, ApiRequestError } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
@@ -82,6 +83,7 @@ export default function ChatScreen() {
   const [kavLayout, setKavLayout] = useState<PerchRect | null>(null);
   const [listLayout, setListLayout] = useState<PerchRect | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [revealOpen, setRevealOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<ReportReason>('spam');
@@ -833,7 +835,10 @@ export default function ChatScreen() {
           pigeon={pigeon}
           partner={partner}
           onOpenNest={() => router.push(`/nest/${chatId}` as never)}
-          onActed={() => void load(false, true)}
+          onActed={(action) => {
+            if (action === 'accept') setRevealOpen(true);
+            void load(false, true);
+          }}
           onFly={() => setFlyToken((n) => n + 1)}
           onDovecoteRect={setDovecoteRect}
         />
@@ -1000,6 +1005,9 @@ export default function ChatScreen() {
           </View>
         ) : null}
       </Sheet>
+
+      {/* New pigeon introduction */}
+      <PersonalityReveal visible={revealOpen} pigeon={pigeon} onClose={() => setRevealOpen(false)} />
 
       {/* Sticker picker */}
       <Sheet visible={stickersOpen} onClose={() => setStickersOpen(false)} title={t('chat.stickers')}>

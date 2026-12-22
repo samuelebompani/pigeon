@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Keyboard, StyleSheet, View } from 'react-native';
-import type { PigeonAnimation, PigeonStyle } from '@pigeon/shared';
+import { personalityProfile, type PigeonAnimation, type PigeonStyle } from '@pigeon/shared';
 import { Pip } from './Pip';
 
 const BIRD_SIZE = 80;
@@ -709,7 +709,7 @@ export function FlyingPip({
           <View style={{ transform: [{ scaleX: facing === -1 ? -1 : 1 }] }}>
             <Pip
               animation={animation}
-              speed={speed}
+              speed={speed * personalityProfile(personalityRef.current).animationSpeed}
               loop={animation !== 'turn'}
               onDone={handlePipDone}
               size={BIRD_SIZE}

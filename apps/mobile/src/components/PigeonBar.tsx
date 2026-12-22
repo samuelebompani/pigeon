@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { hungerBand, type PigeonAction, type PigeonState, type PublicUser } from '@pigeon/shared';
+import { type PigeonAction, type PigeonState, type PublicUser } from '@pigeon/shared';
 import { api } from '../api';
 import { useErrorText, useI18n } from '../i18n';
 import { useToast } from '../toast';
@@ -150,7 +150,7 @@ export function PigeonBar({
 
   // Active pigeon.
   const name = pigeon.name ?? 'Pip';
-  const band = hungerBand(pigeon.hunger);
+  const personalityLabel = t(`pigeon.personality.${pigeon.personality ?? 'unknown'}`);
   const onBarLayout = (event: LayoutChangeEvent) => {
     const { x, y, width, height } = event.nativeEvent.layout;
     setBarLayout({ x, y, width, height });
@@ -173,7 +173,7 @@ export function PigeonBar({
             {name}
           </Text>
           <Text style={styles.band} numberOfLines={1}>
-            {t(`pigeon.hunger.${band}`)}
+            {personalityLabel}
           </Text>
         </View>
         <HungerBar hunger={pigeon.hunger} label={t('home.hunger', { percent: pigeon.hunger })} />

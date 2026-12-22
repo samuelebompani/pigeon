@@ -177,7 +177,7 @@ export async function runPigeonSpeakTick(nowMs = Date.now()): Promise<void> {
       const hunger = currentHunger(pigeon.hunger, pigeon.hunger_updated_at, nowMs);
       const band = hungerBand(hunger);
       const gapSeconds = pigeon.last_spoke_at
-        ? speakGapSeconds(band, Math.floor(new Date(pigeon.last_spoke_at).getTime() / 1000))
+        ? speakGapSeconds(band, Math.floor(new Date(pigeon.last_spoke_at).getTime() / 1000), pigeon.personality)
         : 0;
       if (pigeon.last_spoke_at) {
         const lastMs = new Date(pigeon.last_spoke_at).getTime();

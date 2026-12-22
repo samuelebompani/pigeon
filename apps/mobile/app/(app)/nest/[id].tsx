@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   hungerBand,
   normalisePigeonStyle,
+  personalityProfile,
   PIGEON_ACCESSORY_ZONES,
   PIGEON_COLORS,
   PIGEON_EYE_COLORS,
@@ -29,6 +30,7 @@ import { Pip } from '../../../src/components/Pip';
 import { Button } from '../../../src/components/Button';
 import { HungerBar } from '../../../src/components/HungerBar';
 import { Avatar } from '../../../src/components/Avatar';
+import { PersonalityReveal } from '../../../src/components/PersonalityReveal';
 import { api } from '../../../src/api';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { useAuth } from '../../../src/auth';
@@ -65,10 +67,13 @@ export default function NestScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
+  const [revealOpen, setRevealOpen] = useState(false);
+  const [idleIndex, setIdleIndex] = useState(0);
   const [roaming, setRoaming] = useState(false);
   const [facingLeft, setFacingLeft] = useState(false);
 
   const animTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const roamTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roamX = useRef(new Animated.Value(0)).current;
   const roamPos = useRef(0);
@@ -113,6 +118,8 @@ export default function NestScreen() {
   useEffect(
     () => () => {
       if (animTimer.current) clearTimeout(animTimer.current);
+      feedTimers.current.forEach(clearTimeout);
+      feedTimers.current = [];
     },
     [],
   );
@@ -138,10 +145,23 @@ export default function NestScreen() {
   });
 
   const playAnimation = useCallback((animation: PigeonAnimation, durationMs: number) => {
+    feedTimers.current.forEach(clearTimeout);
+    feedTimers.current = [];
     setPreviewAnim(animation);
     if (animTimer.current) clearTimeout(animTimer.current);
     animTimer.current = setTimeout(() => setPreviewAnim(null), durationMs);
   }, []);
+
+  // Each personality eats its own way: a peck then munching, a dance then munching, sleep then munching...
+  const playFeedSequence = useCallback(() => {
+    const sequence = personalityProfile(pigeon?.personality).feedAnimations;
+    if (animTimer.current) clearTimeout(animTimer.current);
+    feedTimers.current.forEach(clearTimeout);
+    feedTimers.current = [];
+    setPreviewAnim(sequence[0] ?? 'eat');
+    feedTimers.current.push(setTimeout(() => setPreviewAnim('eat'), 1300));
+    feedTimers.current.push(setTimeout(() => setPreviewAnim(null), 1300 + 2600));
+  }, [pigeon?.personality]);
 
   const pigeonAction = useCallback(
     async (action: PigeonAction, successMessage?: string) => {
@@ -150,16 +170,17 @@ export default function NestScreen() {
       try {
         await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action } });
         if (successMessage) showToast(successMessage, { tone: 'success' });
-        if (action === 'feed' && pigeon?.name) playAnimation('eat', 2600);
+        if (action === 'feed' && pigeon?.name) playFeedSequence();
         // Refresh from the server so the UI updates even if a WebSocket event is missed.
         await load(false);
+        if (action === 'accept') setRevealOpen(true);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
       } finally {
         setBusy(null);
       }
     },
-    [busy, chatId, errorText, load, pigeon?.name, playAnimation, showToast],
+    [busy, chatId, errorText, load, pigeon?.name, playFeedSequence, showToast],
   );
 
   const syncStyleQueue = useCallback(async () => {
@@ -210,11 +231,27 @@ export default function NestScreen() {
     [patchStyle],
   );
 
+  const personalityKey = pigeon?.personality ?? 'chaotic';
+  const profile = useMemo(() => personalityProfile(personalityKey), [personalityKey]);
+
+  useEffect(() => {
+    setIdleIndex(0);
+  }, [personalityKey]);
+
+  // While hanging out, Pip cycles through the animations that fit its personality.
+  useEffect(() => {
+    if (!pigeon || pigeon.status !== 'active' || previewAnim) return;
+    const timer = setInterval(() => {
+      setIdleIndex((index) => (index + 1) % profile.idleAnimations.length);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [pigeon?.status, personalityKey, previewAnim, profile]);
+
   const baseAnimation: PigeonAnimation = useMemo(() => {
     if (!pigeon || pigeon.status !== 'active') return 'idle';
     if (hungerBand(pigeon.hunger) === 'desperate') return 'sad';
-    return 'idle';
-  }, [pigeon]);
+    return profile.idleAnimations[idleIndex % profile.idleAnimations.length];
+  }, [pigeon, profile, idleIndex]);
 
   const canRoam = Boolean(pigeon && pigeon.status === 'active' && baseAnimation !== 'sad' && !previewAnim);
 
@@ -391,7 +428,7 @@ export default function NestScreen() {
               <View style={styles.pipStage}>
                 <Animated.View style={{ transform: [{ translateX: roamX }] }}>
                   <View style={{ transform: [{ scaleX: facingLeft ? -1 : 1 }] }}>
-                    <Pip animation={displayAnimation} size={200} style={style} />
+                    <Pip animation={displayAnimation} size={200} style={style} speed={profile.animationSpeed} />
                   </View>
                 </Animated.View>
               </View>
@@ -407,6 +444,26 @@ export default function NestScreen() {
                     {t(`pigeon.hunger.${band}`)}
                   </Text>
                 </View>
+              </View>
+
+              {/* What Pip is up to right now, narrated in character */}
+              <View style={styles.moodBox}>
+                <Text style={styles.moodText}>
+                  {t(`pigeon.mood.${personalityKey}.${band}`)}
+                </Text>
+              </View>
+
+              <Text style={styles.personalityDesc}>
+                {t(`pigeon.personalityDesc.${personalityKey}`)}
+              </Text>
+              <View style={styles.traitsRow}>
+                {[1, 2, 3].map((index) => (
+                  <View key={index} style={styles.traitChip}>
+                    <Text style={styles.traitChipText}>
+                      {t(`pigeon.trait.${personalityKey}.${index}`)}
+                    </Text>
+                  </View>
+                ))}
               </View>
 
               <View style={styles.hungerBox}>
@@ -432,7 +489,12 @@ export default function NestScreen() {
                 <Button
                   title={t('pigeon.fly')}
                   variant="secondary"
-                  onPress={() => playAnimation('fly', 2400)}
+                  onPress={() =>
+                    playAnimation(
+                      profile.flyAnimation,
+                      profile.flyAnimation === 'hop' ? 1700 : 2500,
+                    )
+                  }
                 />
               </View>
             </View>
@@ -562,6 +624,8 @@ export default function NestScreen() {
           </>
         )}
       </ScrollView>
+
+      <PersonalityReveal visible={revealOpen} pigeon={pigeon} onClose={() => setRevealOpen(false)} />
     </Screen>
   );
 }
@@ -611,6 +675,42 @@ const styles = StyleSheet.create({
   },
   chipHunger: { backgroundColor: colors.woodSoft, borderColor: colors.woodSoft },
   chipText: { fontFamily: fonts.medium, fontSize: 12, color: colors.primaryDeep },
+  moodBox: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.woodSoft,
+    borderRadius: radius.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    maxWidth: 360,
+    marginTop: 2,
+  },
+  moodText: {
+    fontFamily: fonts.regular,
+    fontStyle: 'italic',
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: colors.woodStrong,
+    textAlign: 'center',
+  },
+  personalityDesc: {
+    fontFamily: fonts.regular,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.muted,
+    textAlign: 'center',
+    maxWidth: 360,
+  },
+  traitsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' },
+  traitChip: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.full,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  traitChipText: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.text },
   hungerBox: { width: '100%', gap: 5, marginTop: 4 },
   hungerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   hungerLabel: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },

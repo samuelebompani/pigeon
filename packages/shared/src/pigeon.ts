@@ -10,8 +10,67 @@ import {
   PIGEON_NAMES,
   PIGEON_PERSONALITIES,
   PIGEON_START_HUNGER,
+  type PigeonAnimation,
   type PigeonPersonality,
 } from './constants';
+
+// Personality makes Pip behave differently, not just talk differently:
+// how often it coos, how fast it moves, what it does when idle, how it eats and flies.
+export type PersonalityProfile = {
+  /** Multiplier applied to the spontaneous-coo interval (lower = coos more often). */
+  cooGapFactor: number;
+  /** Lottie playback speed. */
+  animationSpeed: number;
+  /** Pool of animations cycled while Pip is just hanging out. */
+  idleAnimations: PigeonAnimation[];
+  /** Short sequence played when Pip is fed (ends with 'eat'). */
+  feedAnimations: PigeonAnimation[];
+  /** What "let Pip fly" looks like for this personality. */
+  flyAnimation: PigeonAnimation;
+};
+
+export const PIGEON_PERSONALITY_PROFILES: Record<PigeonPersonality, PersonalityProfile> = {
+  grumpy: {
+    cooGapFactor: 1.15,
+    animationSpeed: 0.9,
+    idleAnimations: ['idle', 'turn', 'peck', 'idle'],
+    feedAnimations: ['peck', 'eat'],
+    flyAnimation: 'fly',
+  },
+  affectionate: {
+    cooGapFactor: 0.8,
+    animationSpeed: 1.0,
+    idleAnimations: ['idle', 'happy', 'coo', 'hop'],
+    feedAnimations: ['happy', 'eat'],
+    flyAnimation: 'fly',
+  },
+  chaotic: {
+    cooGapFactor: 0.7,
+    animationSpeed: 1.2,
+    idleAnimations: ['hop', 'dance', 'skate', 'turn', 'peck', 'walk'],
+    feedAnimations: ['dance', 'eat'],
+    flyAnimation: 'fly',
+  },
+  lazy: {
+    cooGapFactor: 1.4,
+    animationSpeed: 0.8,
+    idleAnimations: ['sleep', 'idle', 'sleep', 'coo'],
+    feedAnimations: ['sleep', 'eat'],
+    flyAnimation: 'hop',
+  },
+  dramatic: {
+    cooGapFactor: 1.0,
+    animationSpeed: 1.05,
+    idleAnimations: ['dance', 'sad', 'happy', 'coo', 'read'],
+    feedAnimations: ['happy', 'eat'],
+    flyAnimation: 'fly',
+  },
+};
+
+export function personalityProfile(personality: string | null | undefined): PersonalityProfile {
+  const key = (personality ?? '') as PigeonPersonality;
+  return PIGEON_PERSONALITY_PROFILES[key] ?? PIGEON_PERSONALITY_PROFILES.chaotic;
+}
 
 export type PigeonStyle = {
   color: string;
@@ -66,10 +125,17 @@ export function speakGapRange(band: HungerBand): [number, number] {
 }
 
 // Deterministic per (band, seed) so the rhythm does not depend on poll frequency.
-export function speakGapSeconds(band: HungerBand, seed: number): number {
+// Personality scales the gap: affectionate/chaotic coo more, lazy/grumpy less.
+export function speakGapSeconds(
+  band: HungerBand,
+  seed: number,
+  personality?: string | null,
+): number {
   const [min, max] = speakGapRange(band);
   const span = max - min + 1;
-  return min + (Math.abs(Math.trunc(seed)) % span);
+  const base = min + (Math.abs(Math.trunc(seed)) % span);
+  const factor = personality ? personalityProfile(personality).cooGapFactor : 1;
+  return Math.max(5 * 60, Math.round(base * factor));
 }
 
 const SPEECH_BANK: Record<PigeonPersonality, Record<HungerBand, string[]>> = {
