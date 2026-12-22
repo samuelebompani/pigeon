@@ -22,6 +22,7 @@ import { Pip } from '../../../src/components/Pip';
 import { Button } from '../../../src/components/Button';
 import { Field } from '../../../src/components/Field';
 import { KeyboardScrollView } from '../../../src/components/KeyboardScrollView';
+import { inviteMessage, shareInvite } from '../../../src/share';
 import { HungerBar } from '../../../src/components/HungerBar';
 import { api } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
@@ -197,9 +198,27 @@ export default function HomeScreen() {
             </View>
           </View>
           {user ? (
-            <Pressable onPress={() => router.push('/profile' as never)} accessibilityRole="button" hitSlop={8}>
-              <Avatar emoji={user.avatarEmoji} color={user.avatarColor} size={42} />
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable
+                onPress={async () => {
+                  try {
+                    const outcome = await shareInvite(inviteMessage(t, user.username), t('profile.shareTitle'));
+                    if (outcome === 'copied') showToast(t('profile.inviteCopied'), { tone: 'success' });
+                  } catch (err) {
+                    showToast(errorText(err), { tone: 'error' });
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('profile.shareButton')}
+                hitSlop={8}
+                style={styles.headerShare}
+              >
+                <Ionicons name="share-social-outline" size={19} color={colors.primaryDeep} />
+              </Pressable>
+              <Pressable onPress={() => router.push('/profile' as never)} accessibilityRole="button" hitSlop={8}>
+                <Avatar emoji={user.avatarEmoji} color={user.avatarColor} size={42} />
+              </Pressable>
+            </View>
           ) : null}
         </View>
 
@@ -513,6 +532,17 @@ const styles = StyleSheet.create({
   scroll: { padding: 16, paddingBottom: 40, gap: 14 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerShare: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+    borderWidth: 1,
+    borderColor: '#d3e0ea',
+  },
   eyebrow: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
   greeting: { fontFamily: fonts.display, fontSize: 22, color: colors.textStrong, letterSpacing: -0.3 },
   spotlight: {

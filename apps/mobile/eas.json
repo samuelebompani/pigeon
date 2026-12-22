@@ -5,7 +5,8 @@
       "distribution": "internal",
       "env": {
         "EXPO_PUBLIC_API_URL": "https://62.83.165.102.sslip.io"
-      }
+      },
+      "channel": "development"
     },
     "preview": {
       "distribution": "internal",
@@ -14,13 +15,15 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://62.83.165.102.sslip.io"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_API_URL": "https://62.83.165.102.sslip.io"
-      }
+      },
+      "channel": "production"
     }
   }
 }

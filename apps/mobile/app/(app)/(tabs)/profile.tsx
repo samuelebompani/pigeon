@@ -20,6 +20,8 @@ import {
   type SessionPayload,
 } from '@pigeon/shared';
 import { Screen } from '../../../src/components/Screen';
+import { APP_URL } from '../../../src/config';
+import { copyInvite, inviteMessage, shareInvite } from '../../../src/share';
 import { Avatar } from '../../../src/components/Avatar';
 import { Button } from '../../../src/components/Button';
 import { Field } from '../../../src/components/Field';
@@ -261,6 +263,24 @@ export default function ProfileScreen() {
     }
   };
 
+  const shareProfile = async () => {
+    try {
+      const outcome = await shareInvite(inviteMessage(t, user.username), t('profile.shareTitle'));
+      if (outcome === 'copied') showToast(t('profile.inviteCopied'), { tone: 'success' });
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    }
+  };
+
+  const copyProfileInvite = async () => {
+    try {
+      await copyInvite(inviteMessage(t, user.username));
+      showToast(t('profile.inviteCopied'), { tone: 'success' });
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    }
+  };
+
   return (
     <Screen>
       <KeyboardScrollView keyboardInputOffset={72} contentContainerStyle={styles.scroll}>
@@ -275,6 +295,41 @@ export default function ProfileScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.identityName}>{user.username}</Text>
             <Text style={styles.mutedSmall}>{t('brand.tag')}</Text>
+          </View>
+        </View>
+
+        {/* Invite */}
+        <View style={styles.inviteCard}>
+          <View style={styles.inviteHeader}>
+            <View style={styles.inviteIcon}>
+              <Ionicons name="share-social-outline" size={18} color={colors.primaryDeep} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.inviteTitle}>{t('profile.shareTitle')}</Text>
+              <Text style={styles.mutedSmall}>{t('profile.shareHint')}</Text>
+            </View>
+          </View>
+          <View style={styles.invitePreview}>
+            <Text style={styles.invitePreviewText} numberOfLines={1}>
+              @{user.username} · {APP_URL}
+            </Text>
+          </View>
+          <View style={styles.inviteButtons}>
+            <Button
+              title={t('profile.shareButton')}
+              size="sm"
+              onPress={() => void shareProfile()}
+              style={{ flex: 1 }}
+              left={<Ionicons name="share-social-outline" size={16} color={colors.white} />}
+            />
+            <Button
+              title={t('profile.copyInvite')}
+              size="sm"
+              variant="secondary"
+              onPress={() => void copyProfileInvite()}
+              style={{ flex: 1 }}
+              left={<Ionicons name="copy-outline" size={16} color={colors.textStrong} />}
+            />
           </View>
         </View>
 
@@ -579,6 +634,34 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   identityName: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong },
+  inviteCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 14,
+    gap: 10,
+  },
+  inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inviteIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+  },
+  inviteTitle: { fontFamily: fonts.display, fontSize: 16, color: colors.textStrong },
+  invitePreview: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  invitePreviewText: { fontFamily: fonts.mono, fontSize: 12, color: colors.text },
+  inviteButtons: { flexDirection: 'row', gap: 8 },
   adminCard: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -38,7 +38,8 @@
         }
       ],
       "expo-status-bar",
-      "expo-font"
+      "expo-font",
+      "expo-updates"
     ],
     "experiments": {
       "typedRoutes": false
@@ -53,6 +54,14 @@
         "projectId": "a8d8c26c-b8e1-4b89-9419-855229ac90e9"
       }
     },
-    "owner": "samuelebompani"
+    "owner": "samuelebompani",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/a8d8c26c-b8e1-4b89-9419-855229ac90e9",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

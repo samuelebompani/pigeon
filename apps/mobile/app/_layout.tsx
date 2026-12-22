@@ -22,6 +22,7 @@ import { I18nProvider } from '../src/i18n';
 import { ToastProvider } from '../src/toast';
 import { RealtimeProvider } from '../src/realtime';
 import { GlobalNotifier } from '../src/notifications';
+import { OtaUpdater } from '../src/updates';
 import { colors, fonts } from '../src/theme';
 import { Pip } from '../src/components/Pip';
 import type { Locale } from '@pigeon/shared';
@@ -68,6 +69,7 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   return (
     <RealtimeProvider>
       <GlobalNotifier />
+      <OtaUpdater />
       <StatusBar style="dark" />
       <Stack
         screenOptions={{

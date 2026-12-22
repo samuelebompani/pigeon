@@ -74,6 +74,7 @@ Create two accounts (e.g. one in the browser, one in a private window or on your
 | Variable | Where | Default | Notes |
 | --- | --- | --- | --- |
 | `EXPO_PUBLIC_API_URL` | `apps/mobile/.env` (build-time) | `http://localhost:4000` (web/iOS), `http://10.0.2.2:4000` (Android) | Public URL of the API in production |
+| `EXPO_PUBLIC_APP_URL` | `apps/mobile/.env` (build-time) | current origin on web, `EXPO_PUBLIC_API_URL` on native | Public URL of the web app used in invite links |
 | `PORT` | server | `4000` | |
 | `DATABASE_URL` | server | `postgres://pigeon:pigeon@127.0.0.1:5433/pigeon` | |
 | `JWT_SECRET` | server (required in production) | random in dev | ≥ 32 random chars |
@@ -130,6 +131,20 @@ npx eas-cli init          # links the project, writes extra.eas.projectId in app
 - After the first `eas init`, open the app → **Profile → Enable push notifications**. The server sends new-message and pigeon-coo pushes through the Expo Push API.
 
 To point a build at another server/domain, change `EXPO_PUBLIC_API_URL` in `eas.json` (and in `docker-compose.prod.yml`'s `DOMAIN` for the web app) and rebuild.
+
+### OTA updates for the native app (EAS Update)
+
+Native builds subscribe to an EAS Update **channel** (`preview` for the sideloaded APK, `production` for store builds) with `runtimeVersion` = `appVersion` (`1.0.0`).
+
+- **JS/UI-only change** (no new native modules): publish an over-the-air update — the installed app downloads it on next launch/foreground and offers a one-tap restart ("Nuova versione pronta: tocca per riavviare"):
+  ```bash
+  cd apps/mobile
+  npm run update:preview -- --message "what changed"
+  ```
+  This bundles for `android, ios` and publishes to the `preview` branch (linked to the `preview` channel). The same command is `update:production` for the production channel.
+- **Native change** (new expo module, config plugin, permissions, SDK bump): bump `expo.version` in `app.json`, build a new binary (`npx eas-cli build -p android --profile preview`), reactivate the channel if needed (`npx eas-cli channel:edit preview --branch preview`). Builds with a different runtime version never receive the old update, so a broken OTA can't hit an incompatible binary.
+- The web/PWA is not affected by EAS Update: it is rebuilt and served by the VPS on every deploy.
+- Updates are checked in `apps/mobile/src/updates.tsx` (skipped on web and in dev mode).
 
 ## How it works
 
