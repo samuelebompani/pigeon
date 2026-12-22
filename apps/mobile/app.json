@@ -42,6 +42,17 @@
     ],
     "experiments": {
       "typedRoutes": false
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "a8d8c26c-b8e1-4b89-9419-855229ac90e9"
+      }
+    },
+    "owner": "samuelebompani"
   }
 }

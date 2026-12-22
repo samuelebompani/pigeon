@@ -35,6 +35,7 @@ import {
   findUserByUsername,
   hashPassword,
   issueRefreshToken,
+  passwordNeedsRehash,
   publicUser,
   resolveAccessToken,
   revokeAllRefreshTokens,
@@ -289,6 +290,11 @@ api.post('/api/auth/login', async (c) => {
   if (!user || !ok) {
     recordLoginFailure(ip, username);
     throw unauthorized('auth.invalid_credentials');
+  }
+  if (passwordNeedsRehash(user.password_hash)) {
+    // Migrazione trasparente: hash scrypt o Argon2 con parametri vecchi.
+    const upgraded = await hashPassword(body.password);
+    await exec('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]);
   }
   clearLoginFailures(username);
   return c.json(await authPayload(user, userAgentOf(c)));

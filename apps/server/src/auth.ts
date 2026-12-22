@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
+import { argon2id, argon2Verify } from 'hash-wasm';
 import { config } from './config';
 import { exec, one, toIsoRequired } from './db';
 import { unauthorized } from './errors';
@@ -17,13 +18,41 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 
+// Stessi parametri di preferred_password_options() del vecchio PHP.
+const ARGON2_MEMORY = 65536;
+const ARGON2_ITERATIONS = 4;
+const ARGON2_PARALLELISM = 2;
+const ARGON2_HASH_LENGTH = 32;
+
 export async function hashPassword(password: string): Promise<string> {
-  const salt = crypto.randomBytes(16);
-  const key = await scrypt(password, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
-  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64')}$${key.toString('base64')}`;
+  const encoded = await argon2id({
+    password,
+    salt: crypto.randomBytes(16),
+    iterations: ARGON2_ITERATIONS,
+    parallelism: ARGON2_PARALLELISM,
+    memorySize: ARGON2_MEMORY,
+    hashLength: ARGON2_HASH_LENGTH,
+    outputType: 'encoded',
+  });
+  return String(encoded);
+}
+
+export function passwordNeedsRehash(stored: string): boolean {
+  const match = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$/.exec(stored);
+  if (!match) return true;
+  return Number(match[1]) !== ARGON2_MEMORY
+    || Number(match[2]) !== ARGON2_ITERATIONS
+    || Number(match[3]) !== ARGON2_PARALLELISM;
 }
 
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (stored.startsWith('$argon2')) {
+    try {
+      return await argon2Verify({ password, hash: stored });
+    } catch {
+      return false;
+    }
+  }
   const parts = stored.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
   const [, n, r, p, saltB64, hashB64] = parts;
