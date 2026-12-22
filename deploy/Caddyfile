@@ -17,12 +17,18 @@
 	@lottie path /lottie/*.json
 	header @lottie Cache-Control "public, max-age=604800"
 
-	# Expo web app: SPA fallback to index.html for client-side routes (/chat/12, /nest/12, ...)
+	# Expo web app: SPA fallback to index.html for client-side routes (/chat/12, /nest/12, ...).
+	# HTML is never cached long, so a deploy is picked up on the next reload/launch.
 	handle {
 		root * /srv
 		try_files {path} /index.html
 		file_server
+		header Cache-Control "no-cache"
 	}
+
+	# Service worker and manifest must always be revalidated too.
+	@meta path /sw.js /manifest.json
+	header @meta Cache-Control "no-cache"
 
 	header {
 		X-Content-Type-Options nosniff
