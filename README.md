@@ -85,6 +85,52 @@ Create two accounts (e.g. one in the browser, one in a private window or on your
 
 ---
 
+## Install the app on your phone
+
+**1. Instant — install the web app (PWA), no build needed**
+
+Open `https://<DOMAIN>` (e.g. `https://62.83.165.102.sslip.io`) in the phone browser:
+- **Android Chrome**: menu ⋮ → *Installa app* (or *Aggiungi a schermata Home*)
+- **iOS Safari**: Share → *Aggiungi a Home*
+
+It launches full-screen with the Pigeon icon (`manifest.json`, icons and a minimal service worker are served by Caddy). Notifications on the web work while the app is open (in-app toast + browser notification); background push needs the native build below.
+
+**2. Quick test with Expo Go (Android + iOS)**
+
+Install *Expo Go* from the Play Store / App Store, then on your computer:
+
+```bash
+cd apps/mobile
+EXPO_PUBLIC_API_URL=https://62.83.165.102.sslip.io npx expo start
+```
+
+Scan the QR code (phone and computer on the same Wi-Fi). Remote push notifications are not available inside Expo Go; everything else works.
+
+**3. Standalone native builds with EAS (real APK / IPA, push notifications)**
+
+Requires a free Expo account. From `apps/mobile`:
+
+```bash
+npx eas-cli login
+npx eas-cli init          # links the project, writes extra.eas.projectId in app.json (needed for push)
+```
+
+`eas.json` already contains the API URL (`EXPO_PUBLIC_API_URL=https://62.83.165.102.sslip.io`) for every profile.
+
+- **Android APK** (sideload, no Play Store):
+  ```bash
+  npx eas-cli build -p android --profile preview
+  ```
+  When the build finishes, open the link/QR on the phone and install the APK (allow "install unknown apps").
+- **iOS** (physical iPhone): needs an Apple Developer Program membership; register the device once with `npx eas-cli device:create`, then:
+  ```bash
+  npx eas-cli build -p ios --profile preview
+  ```
+  Without a developer account, use the PWA (option 1) or Expo Go on iPhone.
+- After the first `eas init`, open the app → **Profile → Enable push notifications**. The server sends new-message and pigeon-coo pushes through the Expo Push API.
+
+To point a build at another server/domain, change `EXPO_PUBLIC_API_URL` in `eas.json` (and in `docker-compose.prod.yml`'s `DOMAIN` for the web app) and rebuild.
+
 ## How it works
 
 ### Real-time protocol
