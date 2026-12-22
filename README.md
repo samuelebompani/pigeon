@@ -145,6 +145,7 @@ Native builds subscribe to an EAS Update **channel** (`preview` for the sideload
 - **Native change** (new expo module, config plugin, permissions, SDK bump): bump `expo.version` in `app.json`, build a new binary (`npx eas-cli build -p android --profile preview`), reactivate the channel if needed (`npx eas-cli channel:edit preview --branch preview`). Builds with a different runtime version never receive the old update, so a broken OTA can't hit an incompatible binary.
 - The web/PWA is not affected by EAS Update: it is rebuilt and served by the VPS on every deploy.
 - Updates are checked in `apps/mobile/src/updates.tsx` (skipped on web and in dev mode).
+- **Pipeline**: `.github/workflows/ota.yml` publishes an OTA update on every push to `master` that touches `apps/mobile/**` or `packages/shared/**` (it runs typecheck first, and skips automatically if `apps/mobile/package.json` or `apps/mobile/app.json` changed, since that usually needs a new binary). Add an Expo access token (https://expo.dev/settings/access-tokens) as the repository secret `EXPO_TOKEN`.
 
 ## How it works
 

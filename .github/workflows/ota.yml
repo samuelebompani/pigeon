@@ -1,0 +1,71 @@
+name: OTA Update
+
+# Publishes a JS/UI update for the installed native app (channel: preview) whenever
+# the app or shared code changes on master. The VPS deploy still runs separately
+# in deploy.yml; the web/PWA never uses EAS Update.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/shared/**'
+      - '.github/workflows/ota.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ota-update
+  cancel-in-progress: false
+
+jobs:
+  ota:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Check for native changes
+        id: native
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            BASE="HEAD~1"
+          fi
+          CHANGED="$(git diff --name-only "$BASE" HEAD -- apps/mobile/package.json apps/mobile/app.json || true)"
+          if [ -n "$CHANGED" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Native config/dependencies changed ($CHANGED). Skipping OTA update: bump expo.version in app.json and build a new binary with 'eas build' instead."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish EAS Update
+        if: steps.native.outputs.skip != 'true'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL: https://62.83.165.102.sslip.io
+        run: |
+          set -euo pipefail
+          if [ -z "${EXPO_TOKEN}" ]; then
+            echo "::error::Missing EXPO_TOKEN secret. Create a token at https://expo.dev/settings/access-tokens and add it in GitHub → Settings → Secrets and variables → Actions as EXPO_TOKEN."
+            exit 1
+          fi
+          cd apps/mobile
+          MESSAGE="$(git log -1 --pretty=%s)"
+          npx --yes eas-cli@latest update \
+            --branch preview \
+            --environment preview \
+            --message "${MESSAGE}" \
+            --non-interactive
