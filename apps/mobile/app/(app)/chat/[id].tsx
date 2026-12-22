@@ -34,6 +34,7 @@ import { MessageBubble } from '../../../src/components/MessageBubble';
 import { Composer } from '../../../src/components/Composer';
 import { StickerPicker } from '../../../src/components/StickerPicker';
 import { PigeonBar } from '../../../src/components/PigeonBar';
+import { FlyingPip } from '../../../src/components/FlyingPip';
 import { api, ApiRequestError } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
@@ -75,6 +76,7 @@ export default function ChatScreen() {
   const [selected, setSelected] = useState<Message | null>(null);
   const [stickersOpen, setStickersOpen] = useState(false);
   const [stickerSending, setStickerSending] = useState(false);
+  const [flyToken, setFlyToken] = useState(0);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -276,6 +278,9 @@ export default function ChatScreen() {
         if (!isKnown && event.message.userId === myId) {
           setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 60);
         }
+        if (!isKnown && event.message.userId !== myId && event.message.sticker === 'fly') {
+          setFlyToken((n) => n + 1);
+        }
         break;
       }
       case 'message:updated':
@@ -411,6 +416,7 @@ export default function ChatScreen() {
         setReplying(null);
         setEditing(null);
         stopTyping();
+        if (sticker === 'fly') setFlyToken((n) => n + 1);
         setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 60);
       } catch (err) {
         showToast(errorText(err), { tone: 'error' });
@@ -813,30 +819,37 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
         keyboardVerticalOffset={0}
       >
-        <FlatList
-          ref={listRef}
-          data={reversed}
-          inverted
-          keyExtractor={(item) => String(item.id)}
-          renderItem={renderItem}
-          contentContainerStyle={styles.listContent}
-          keyboardShouldPersistTaps="handled"
-          onEndReached={() => void loadOlder()}
-          onEndReachedThreshold={0.25}
-          ListFooterComponent={
-            loadingOlder ? (
-              <View style={styles.olderLoading}>
-                <ActivityIndicator size="small" color={colors.primary} />
+        <View style={styles.flex}>
+          <FlatList
+            ref={listRef}
+            data={reversed}
+            inverted
+            keyExtractor={(item) => String(item.id)}
+            renderItem={renderItem}
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            onEndReached={() => void loadOlder()}
+            onEndReachedThreshold={0.25}
+            ListFooterComponent={
+              loadingOlder ? (
+                <View style={styles.olderLoading}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                </View>
+              ) : undefined
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyChat}>
+                <Text style={styles.mutedText}>{t('chat.noMessages')}</Text>
               </View>
-            ) : undefined
-          }
-          ListEmptyComponent={
-            <View style={styles.emptyChat}>
-              <Text style={styles.mutedText}>{t('chat.noMessages')}</Text>
-            </View>
-          }
-          onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
-        />
+            }
+            onScrollToIndexFailed={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
+          />
+          <FlyingPip
+            active={chat.rawStatus === 'accepted' && chat.status !== 'blocked' && pigeon?.status === 'active'}
+            style={pigeonStyle}
+            trigger={flyToken}
+          />
+        </View>
 
         {/* Footer: composer or contextual bar */}
         <View style={{ paddingBottom: Platform.OS === 'web' ? 10 : Math.max(insets.bottom, 8), backgroundColor: colors.surface }}>
