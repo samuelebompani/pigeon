@@ -169,7 +169,7 @@ Client → server: `focus { chatId }` (which chat is on screen, used to suppress
 
 - **Hunger** is derived on read: `min(100, hunger + floor((now − hunger_updated_at) / 40 min) × 5)`.
 - **Feeding** removes 40 points and makes Pip say "nom" (at most once every 2 minutes, capped at 12 pigeon messages/day).
-- **Coos**: a 20 s server ticker checks active pigeons. Each has a deterministic gap per hunger band (30–40 min calm, 20–25 min hungry, 10–12 min desperate), capped at 4/hour and 12/day. An atomic conditional `UPDATE … FOR UPDATE SKIP LOCKED` guarantees a single coo even with concurrent ticks.
+- **Coos**: a 20 s server ticker checks active pigeons. Each has a deterministic gap per hunger band (60–80 min calm, 35–50 min hungry, 18–25 min desperate), capped at 2/hour and 6/day; feeding messages have a 5 min minimum gap and share the same hourly/daily caps. An atomic conditional `UPDATE … FOR UPDATE SKIP LOCKED` guarantees a single coo even with concurrent ticks.
 - **Expiry ticker** (10 s) flags disappearing messages and pushes `message:removed`; **hourly maintenance** deletes pigeon coos older than 30 days, expired rows, expired refresh tokens, and trims chats to 2000 messages (pigeon coos first).
 - **Style** is normalised server-side (unknown values fall back to defaults, max one accessory per zone). The app recolours Lottie JSON at runtime with `pipStyle()` from `@pigeon/shared` — the same function on native and web.
 

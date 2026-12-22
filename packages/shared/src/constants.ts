@@ -91,9 +91,9 @@ export const MAX_HUNGER = 100;
 export const PIGEON_START_HUNGER = 30;
 export const PIGEON_MSG_RETENTION_DAYS = 30;
 export const MESSAGES_PER_CHAT_MAX = 2000;
-export const PIGEON_MSGS_PER_HOUR = 4;
-export const PIGEON_MSGS_PER_DAY = 12;
-export const FEED_MSG_MIN_GAP_S = 120;
+export const PIGEON_MSGS_PER_HOUR = 2;
+export const PIGEON_MSGS_PER_DAY = 6;
+export const FEED_MSG_MIN_GAP_S = 300;
 
 export const PIGEON_NAMES = [
   'Archimede', 'Biscotto', 'Cleo', 'Dottie', 'Ernesto',

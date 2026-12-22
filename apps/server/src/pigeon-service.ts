@@ -134,8 +134,9 @@ export async function feedPigeon(chatId: number, meId: number): Promise<void> {
       [newHunger, pigeon.id],
     );
     const tooSoon = previousSpokeMs !== null && nowMs - previousSpokeMs < FEED_MSG_MIN_GAP_S * 1000;
+    const atHourlyCap = (await pigeonMessageCountSince(chat.id, nowMs - 3600_000)) >= PIGEON_MSGS_PER_HOUR;
     const atDailyCap = (await pigeonMessageCountSince(chat.id, nowMs - 86400_000)) >= PIGEON_MSGS_PER_DAY;
-    if (!tooSoon && !atDailyCap) {
+    if (!tooSoon && !atHourlyCap && !atDailyCap) {
       insertedId = await insertPigeonMessage(client, chat.id, pickFedPhrase(pigeon.personality ?? 'chaotic'));
     }
   });

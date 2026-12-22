@@ -60,9 +60,9 @@ export function hungerBand(hunger: number): HungerBand {
 }
 
 export function speakGapRange(band: HungerBand): [number, number] {
-  if (band === 'desperate') return [10 * 60, 12 * 60];
-  if (band === 'hungry') return [20 * 60, 25 * 60];
-  return [30 * 60, 40 * 60];
+  if (band === 'desperate') return [18 * 60, 25 * 60];
+  if (band === 'hungry') return [35 * 60, 50 * 60];
+  return [60 * 60, 80 * 60];
 }
 
 // Deterministic per (band, seed) so the rhythm does not depend on poll frequency.

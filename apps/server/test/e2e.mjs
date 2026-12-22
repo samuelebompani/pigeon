@@ -232,7 +232,7 @@ assert(cooEv.message.content.length > 0, 'pigeon coos on acceptance');
 const pActive = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.status === 'active');
 assert(pActive.pigeon.name && pActive.pigeon.personality && pActive.pigeon.hunger === 30, 'active pigeon has name, personality, hunger');
 
-// backdate last_spoke_at so the feed "nom" is allowed (2 minute gap rule)
+// backdate last_spoke_at so the feed "nom" is allowed (5 minute gap rule)
 const setPigeon = (sql) => execSync(`${DB_EXEC} -tAc "${sql}"`, { encoding: 'utf8' }).trim();
 setPigeon(`UPDATE pigeons SET last_spoke_at = NOW() - INTERVAL '10 minutes' WHERE chat_id = ${chatId}`);
 

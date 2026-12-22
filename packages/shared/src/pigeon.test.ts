@@ -36,10 +36,10 @@ test('hunger bands', () => {
 
 test('speak gaps are deterministic and hunger-dependent', () => {
   const content = speakGapSeconds('content', 1234);
-  assert.ok(content >= 1800 && content <= 2400);
+  assert.ok(content >= 3600 && content <= 4800);
   assert.equal(content, speakGapSeconds('content', 1234));
   const desperate = speakGapSeconds('desperate', 5);
-  assert.ok(desperate >= 600 && desperate <= 720);
+  assert.ok(desperate >= 1080 && desperate <= 1500);
 });
 
 test('pigeon only coos', () => {
