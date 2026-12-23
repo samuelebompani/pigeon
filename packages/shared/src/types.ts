@@ -67,7 +67,26 @@ export type ReplyPreview = {
   userId: number | null;
   content: string;
   sticker: string | null;
+  /** True when the quoted message is a voice note. */
+  voice: boolean;
   deleted: boolean;
+};
+
+/** A playable voice note attached to a message (URL is signed per viewer). */
+export type VoiceNote = {
+  mediaId: number;
+  durationMs: number;
+  mime: string;
+  url: string;
+};
+
+/** OpenGraph/Twitter card metadata fetched server-side for the first URL in a message. */
+export type LinkPreview = {
+  url: string;
+  title: string | null;
+  description: string | null;
+  image: string | null;
+  siteName: string | null;
 };
 
 export type Message = {
@@ -76,6 +95,12 @@ export type Message = {
   userId: number | null; // null = Pip the pigeon
   content: string;
   sticker: string | null;
+  /** Set when the message was forwarded from another conversation. */
+  forwarded: boolean;
+  /** OpenGraph card for the first link in the text, if any. */
+  linkPreview: LinkPreview | null;
+  /** Voice note attached to the message, if any. */
+  voice: VoiceNote | null;
   replyToId: number | null;
   replyTo: ReplyPreview | null;
   reactions: Reaction[];
@@ -179,6 +204,9 @@ export type BookmarkItem = {
   partner: PublicUser;
   message: Message;
 };
+
+/** A message matching a global search, with its conversation context. */
+export type MessageSearchItem = BookmarkItem;
 
 export type PigeonAction =
   | 'request' | 'accept' | 'decline' | 'cancel' | 'feed' | 'style';

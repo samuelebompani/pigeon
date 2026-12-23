@@ -21,6 +21,8 @@ import {
   REACTION_EMOJIS,
   REPORT_REASONS,
   type ChatState,
+  type ConversationSummary,
+  type HomePayload,
   type Message,
   type PigeonState,
   type PigeonStyle,
@@ -38,6 +40,7 @@ import { PigeonBar } from '../../../src/components/PigeonBar';
 import { PersonalityReveal } from '../../../src/components/PersonalityReveal';
 import { FlyingPip, type PerchRect } from '../../../src/components/FlyingPip';
 import { api, ApiRequestError } from '../../../src/api';
+import { uploadVoice } from '../../../src/voice';
 import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { setFocusChat, useRealtime } from '../../../src/realtime';
@@ -48,7 +51,7 @@ import { dayKey, formatDay, formatLastSeen } from '../../../src/format';
 type ChatAction = 'accept' | 'decline' | 'cancel';
 
 export default function ChatScreen() {
-  const params = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string; msg?: string }>();
   const chatId = Number(params.id);
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -76,6 +79,9 @@ export default function ChatScreen() {
   const [replying, setReplying] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [selected, setSelected] = useState<Message | null>(null);
+  const [forwardTargets, setForwardTargets] = useState<ConversationSummary[] | null>(null);
+  const [forwarding, setForwarding] = useState<Message | null>(null);
+  const [forwardBusy, setForwardBusy] = useState<number | null>(null);
   const [stickersOpen, setStickersOpen] = useState(false);
   const [stickerSending, setStickerSending] = useState(false);
   const [flyToken, setFlyToken] = useState(0);
@@ -409,6 +415,27 @@ export default function ChatScreen() {
     [appendMessage, chatId, editing, errorText, replying, replaceMessage, showToast, stopTyping],
   );
 
+  const sendVoice = useCallback(
+    async (uri: string, durationMs: number): Promise<boolean> => {
+      try {
+        const media = await uploadVoice(uri, durationMs);
+        const { message } = await api<{ message: Message }>(`/api/chats/${chatId}/messages`, {
+          method: 'POST',
+          body: { voiceId: media.id, replyToId: replying?.id ?? null },
+        });
+        appendMessage(message);
+        setReplying(null);
+        stopTyping();
+        setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 60);
+        return true;
+      } catch (err) {
+        showToast(errorText(err), { tone: 'error' });
+        return false;
+      }
+    },
+    [appendMessage, chatId, errorText, replying, showToast, stopTyping],
+  );
+
   const sendSticker = useCallback(
     async (sticker: (typeof MESSAGE_STICKERS)[number]) => {
       setStickerSending(true);
@@ -502,6 +529,39 @@ export default function ChatScreen() {
       }
     },
     [editing, errorText, replaceMessage, replying, showToast],
+  );
+
+  const openForward = useCallback(async (message: Message) => {
+    setSelected(null);
+    setForwarding(message);
+    setForwardTargets(null);
+    try {
+      const home = await api<HomePayload>('/api/home');
+      setForwardTargets(home.conversations.filter((conv) => conv.chatId !== chatId));
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+      setForwardTargets([]);
+    }
+  }, [chatId, errorText, showToast]);
+
+  const forwardTo = useCallback(
+    async (toChatId: number) => {
+      if (!forwarding || forwardBusy !== null) return;
+      setForwardBusy(toChatId);
+      try {
+        await api(`/api/messages/${forwarding.id}/forward`, {
+          method: 'POST',
+          body: { toChatId },
+        });
+        showToast(t('chat.forwardedDone'), { tone: 'success' });
+        setForwarding(null);
+      } catch (err) {
+        showToast(errorText(err), { tone: 'error' });
+      } finally {
+        setForwardBusy(null);
+      }
+    },
+    [forwardBusy, forwarding, errorText, showToast, t],
   );
 
   const copyMessage = useCallback(
@@ -670,6 +730,16 @@ export default function ChatScreen() {
     },
     [chatId, setMessagesBoth, showToast, t],
   );
+
+  // Deep link from global search: scroll to the matching message once loaded.
+  const pendingJumpRef = useRef<number | null>(params.msg ? Number(params.msg) : null);
+  useEffect(() => {
+    if (loading || !chat || pendingJumpRef.current === null) return;
+    const messageId = pendingJumpRef.current;
+    pendingJumpRef.current = null;
+    if (!Number.isInteger(messageId) || messageId <= 0) return;
+    void jumpToMessage(messageId);
+  }, [chat, jumpToMessage, loading]);
 
   const renderItem = useCallback(
     ({ item, index }: { item: Message; index: number }) => {
@@ -889,6 +959,7 @@ export default function ChatScreen() {
               sendAccessibilityLabel={t('chat.send')}
               onSend={sendText}
               onTyping={notifyTyping}
+              onSendVoice={sendVoice}
               onOpenStickers={() => setStickersOpen(true)}
               banner={
                 editing
@@ -967,6 +1038,13 @@ export default function ChatScreen() {
                   setReplying(selected);
                   setSelected(null);
                 }}
+              />
+            ) : null}
+            {!selected.deletedAt ? (
+              <SheetAction
+                icon="arrow-redo-outline"
+                label={t('chat.forward')}
+                onPress={() => void openForward(selected)}
               />
             ) : null}
             {selected.canEdit ? (
@@ -1104,6 +1182,41 @@ export default function ChatScreen() {
             />
           </View>
         )}
+      </Sheet>
+
+      {/* Forward to another conversation */}
+      <Sheet
+        visible={forwarding !== null}
+        onClose={() => setForwarding(null)}
+        title={t('chat.forwardTitle')}
+      >
+        <View style={{ gap: 4 }}>
+          {forwardTargets === null ? (
+            <Text style={styles.mutedText}>{t('common.loading')}</Text>
+          ) : forwardTargets.length === 0 ? (
+            <Text style={styles.mutedText}>{t('chat.forwardEmpty')}</Text>
+          ) : (
+            forwardTargets.map((conv) => (
+              <Pressable
+                key={conv.chatId}
+                onPress={() => void forwardTo(conv.chatId)}
+                disabled={forwardBusy !== null}
+                accessibilityRole="button"
+                style={styles.forwardRow}
+              >
+                <Avatar emoji={conv.partner.avatarEmoji} color={conv.partner.avatarColor} size={38} />
+                <Text style={styles.forwardName} numberOfLines={1}>
+                  {conv.partner.username}
+                </Text>
+                {forwardBusy === conv.chatId ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Ionicons name="arrow-redo-outline" size={18} color={colors.muted} />
+                )}
+              </Pressable>
+            ))
+          )}
+        </View>
       </Sheet>
     </Screen>
   );
@@ -1295,6 +1408,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: radius.md,
   },
+  forwardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
+    borderRadius: radius.md,
+  },
+  forwardName: { flex: 1, fontFamily: fonts.semibold, fontSize: 15, color: colors.textStrong },
   sheetActionText: { fontFamily: fonts.medium, fontSize: 15, color: colors.textStrong },
   sheetHeading: { fontFamily: fonts.semibold, fontSize: 14, color: colors.textStrong },
   optionRow: {

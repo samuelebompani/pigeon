@@ -237,6 +237,14 @@ assert(optOut.status === 200 && optOut.data.user.showLastSeen === false, 'last s
 const seenAfterOff = await api('GET', `/api/chats/${chatId}`, { token: b.accessToken });
 assert(seenAfterOff.data.partner.lastSeenAt === null, 'last seen hidden after opt-out');
 
+// second active conversation (used by forward), with a dedicated user
+const dave = await register(`dave_${suffix}`);
+const reqC = await api('POST', '/api/chats/request', { token: a.accessToken, body: { username: dave.username, content: 'Ciao Dave' } });
+assert(reqC.status === 201 && reqC.data.chatId, 'second chat requested');
+const chatCId = reqC.data.chatId;
+const acceptC = await api('POST', `/api/chats/${chatCId}/accept`, { token: dave.accessToken });
+assert(acceptC.status === 200, 'second chat accepted');
+
 // 5. Messaging
 const stateA = await api('GET', `/api/chats/${chatId}`, { token: a.accessToken });
 assert(stateA.data.canSend === true && stateA.data.messages.length === 1 && stateA.data.firstUnreadId === null, 'chat state for alice');
@@ -258,6 +266,51 @@ assert(readEv.lastReadMessageId === msg1.data.message.id, 'bob receives read rec
 // export contains the user's own content
 const exportMsg = await api('GET', '/api/me/export', { token: a.accessToken });
 assert(exportMsg.data.messages.some((m) => m.content === 'Hi Bob!'), 'export includes own messages');
+
+// forward a message to another conversation
+const fwd = await api('POST', `/api/messages/${msg1.data.message.id}/forward`, { token: a.accessToken, body: { toChatId: chatCId } });
+assert(fwd.status === 201 && fwd.data.message.forwarded === true && fwd.data.message.content === 'Hey Alice!', 'message forwarded');
+const fwdSame = await api('POST', `/api/messages/${msg1.data.message.id}/forward`, { token: a.accessToken, body: { toChatId: chatId } });
+assert(fwdSame.status === 400 && fwdSame.data.error.code === 'chat.forward_same_chat', 'forwarding into the same chat rejected');
+const fwdCross = await api('POST', `/api/messages/${msg1.data.message.id}/forward`, { token: c.accessToken, body: { toChatId: chatCId } });
+assert(fwdCross.status === 404, 'cannot forward a message from a chat you are not in');
+
+// global message search across conversations
+const gSearch = await api('GET', `/api/search/messages?q=${encodeURIComponent('Hey Alice')}`, { token: a.accessToken });
+assert(gSearch.status === 200 && gSearch.data.results.some((r) => r.partner.username === bob && r.message.content.includes('Hey Alice')), 'global message search');
+
+// voice notes: upload, play via signed url, single use
+const voiceForm = new FormData();
+voiceForm.append('file', new Blob([Buffer.from('fake-webm-audio-'.repeat(60))], { type: 'audio/webm' }), 'voice.webm');
+voiceForm.append('durationMs', '1500');
+const voiceUpload = await fetch(`${BASE}/api/media/voice`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${a.accessToken}` },
+  body: voiceForm,
+});
+assert(voiceUpload.status === 201, 'voice uploaded');
+const uploaded = await voiceUpload.json();
+const voiceMsg = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { voiceId: uploaded.media.id } });
+assert(voiceMsg.status === 201 && voiceMsg.data.message.voice?.mediaId === uploaded.media.id, 'voice message sent');
+const voiceBadDuration = new FormData();
+voiceBadDuration.append('file', new Blob([Buffer.from('x')], { type: 'audio/webm' }), 'voice.webm');
+voiceBadDuration.append('durationMs', '999999999');
+const badDuration = await fetch(`${BASE}/api/media/voice`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${a.accessToken}` },
+  body: voiceBadDuration,
+});
+assert(badDuration.status === 400, 'absurd voice duration rejected');
+const voicePlay = await fetch(BASE + voiceMsg.data.message.voice.url);
+assert(voicePlay.status === 200 && (voicePlay.headers.get('content-type') ?? '').includes('audio/webm'), 'signed voice url plays');
+const voiceTampered = await fetch(BASE + voiceMsg.data.message.voice.url.replace(/sig=[^&]+/, 'sig=deadbeef'));
+assert(voiceTampered.status === 401, 'tampered voice url rejected');
+const voiceReuse = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { voiceId: uploaded.media.id } });
+assert(voiceReuse.status === 400 && voiceReuse.data.error.code === 'chat.voice_invalid', 'voice upload is single-use');
+const voiceEdit = await api('PATCH', `/api/messages/${voiceMsg.data.message.id}`, { token: a.accessToken, body: { content: 'x' } });
+assert(voiceEdit.status === 400 && voiceEdit.data.error.code === 'chat.media_edit', 'voice messages cannot be edited');
+const voiceForward = await api('POST', `/api/messages/${voiceMsg.data.message.id}/forward`, { token: a.accessToken, body: { toChatId: chatCId } });
+assert(voiceForward.status === 201 && voiceForward.data.message.voice?.mediaId === uploaded.media.id, 'voice message forwarded with its media');
 
 // typing
 await api('POST', `/api/chats/${chatId}/typing`, { token: a.accessToken, body: { typing: true } });
@@ -478,7 +531,7 @@ assert(reactBlocked.status === 409 && reactBlocked.data.error.code === 'chat.blo
 const pinBlocked = await api('POST', `/api/chats/${chatId}/pin`, { token: a.accessToken, body: { messageId: req1.data.message.id } });
 assert(pinBlocked.status === 409 && pinBlocked.data.error.code === 'chat.blocked', 'blocked user cannot pin');
 const homeBlocked = await api('GET', '/api/home', { token: a.accessToken });
-assert(homeBlocked.data.conversations.length === 0, 'blocked chat hidden from home');
+assert(!homeBlocked.data.conversations.some((conv) => conv.chatId === chatId), 'blocked chat hidden from home');
 const unblock = await api('DELETE', `/api/chats/${chatId}/block`, { token: b.accessToken });
 assert(unblock.status === 200, 'unblock');
 const sendAfterUnblock = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: 'back!' } });

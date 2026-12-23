@@ -46,6 +46,14 @@ export function formatListTime(iso: string, locale: Locale): string {
   return `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
 }
 
+/** "0:07" / "1:23" for voice note durations. */
+export function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${pad(seconds)}`;
+}
+
 /** Presence label: "adesso", the time, or a short date for older activity. */
 export function formatLastSeen(iso: string, locale: Locale): string {
   const d = new Date(iso);

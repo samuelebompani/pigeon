@@ -87,11 +87,30 @@ CREATE TABLE IF NOT EXISTS messages (
   edited_at    TIMESTAMPTZ,
   deleted_at   TIMESTAMPTZ,
   expires_at   TIMESTAMPTZ,
-  expired_at   TIMESTAMPTZ
+  expired_at   TIMESTAMPTZ,
+  forwarded    BOOLEAN NOT NULL DEFAULT FALSE,
+  link_preview JSONB
 );
 CREATE INDEX IF NOT EXISTS messages_chat_id_idx ON messages (chat_id, id);
 CREATE INDEX IF NOT EXISTS messages_expiry_idx ON messages (expires_at) WHERE expires_at IS NOT NULL AND expired_at IS NULL;
 CREATE INDEX IF NOT EXISTS messages_user_time_idx ON messages (user_id, created_at);
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS link_preview JSONB;
+
+-- Uploaded media (voice notes): files live on disk keyed by storage_key.
+CREATE TABLE IF NOT EXISTS media (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        VARCHAR(16) NOT NULL CHECK (kind IN ('voice')),
+  mime        VARCHAR(64) NOT NULL,
+  size_bytes  INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  storage_key VARCHAR(64) NOT NULL UNIQUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS media_user_idx ON media (user_id, created_at);
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id BIGINT REFERENCES media(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS messages_media_idx ON messages (media_id) WHERE media_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS message_reactions (
   message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

@@ -90,6 +90,7 @@ import {
   isBlockedBetween,
   partnerIdOf,
   searchCandidate,
+  searchAllMessages,
   searchMessages,
   sendDeniedReason,
   type ChatRow,
@@ -115,6 +116,8 @@ import { listDovecote } from './dovecote';
 import { disconnectSession, disconnectUser, sendToUser } from './realtime';
 import { buildAdminStats } from './admin-stats';
 import { sendRecoveryCodeEmail } from './mail';
+import { extractFirstUrl, fetchLinkPreview } from './link-preview';
+import { newStorageKey, readMediaFile, saveMediaFile, verifyMediaToken } from './media';
 
 export const api = new Hono<AppEnv>();
 
@@ -156,8 +159,11 @@ const PUBLIC_PATHS = new Set([
   '/api/auth/recover/email',
 ]);
 
+const SIGNED_MEDIA_PATH = /^\/api\/media\/\d+$/;
+
 api.use('*', async (c, next) => {
-  if (c.req.method === 'OPTIONS' || PUBLIC_PATHS.has(c.req.path)) {
+  const signedMedia = c.req.method === 'GET' && SIGNED_MEDIA_PATH.test(c.req.path);
+  if (c.req.method === 'OPTIONS' || PUBLIC_PATHS.has(c.req.path) || signedMedia) {
     await next();
     return;
   }
@@ -291,6 +297,7 @@ type MessageRowLite = {
   chat_id: number;
   user_id: number | null;
   sticker: string | null;
+  media_id: number | null;
   deleted_at: Date | null;
   expired_at: Date | null;
   expires_at: Date | null;
@@ -300,7 +307,7 @@ type MessageRowLite = {
 
 async function loadMessageWithChat(messageId: number, userId: number): Promise<{ message: MessageRowLite; chat: ChatRow }> {
   const row = await one<MessageRowLite>(
-    'SELECT id, chat_id, user_id, sticker, deleted_at, expired_at, expires_at, created_at, content FROM messages WHERE id = $1',
+    'SELECT id, chat_id, user_id, sticker, media_id, deleted_at, expired_at, expires_at, created_at, content FROM messages WHERE id = $1',
     [messageId],
   );
   if (!row) throw notFound('chat.message_not_found');
@@ -312,6 +319,27 @@ async function loadMessageWithChat(messageId: number, userId: number): Promise<{
 function isRemoved(message: MessageRowLite): boolean {
   return message.deleted_at !== null || message.expired_at !== null
     || (message.expires_at !== null && new Date(message.expires_at).getTime() <= Date.now());
+}
+
+/** Fetches the OpenGraph card of the first URL in a message, then broadcasts the update. */
+function queueLinkPreview(chat: ChatRow, messageId: number, content: string): void {
+  const url = extractFirstUrl(content);
+  if (!url) return;
+  void (async () => {
+    try {
+      const preview = await fetchLinkPreview(url);
+      if (!preview) return;
+      const updated = await one<{ id: number }>(
+        `UPDATE messages SET link_preview = $1, updated_at = NOW()
+          WHERE id = $2 AND deleted_at IS NULL AND expired_at IS NULL
+          RETURNING id`,
+        [JSON.stringify(preview), messageId],
+      );
+      if (updated) await emitMessageUpdated(chat, messageId);
+    } catch (err) {
+      console.warn('[link-preview] failed:', (err as Error).message);
+    }
+  })();
 }
 
 // --- Health -------------------------------------------------------------------
@@ -665,10 +693,13 @@ api.get('/api/me/export', async (c) => {
   const messages = await query<{
     id: number; chat_id: number; content: string; sticker: string | null;
     created_at: Date; updated_at: Date; edited_at: Date | null;
-    deleted_at: Date | null; expires_at: Date | null;
+    deleted_at: Date | null; expires_at: Date | null; voice_duration_ms: number | null;
   }>(
-    `SELECT id, chat_id, content, sticker, created_at, updated_at, edited_at, deleted_at, expires_at
-       FROM messages WHERE user_id = $1 ORDER BY id`,
+    `SELECT m.id, m.chat_id, m.content, m.sticker, m.created_at, m.updated_at, m.edited_at,
+            m.deleted_at, m.expires_at, md.duration_ms AS voice_duration_ms
+       FROM messages m
+       LEFT JOIN media md ON md.id = m.media_id
+      WHERE m.user_id = $1 ORDER BY m.id`,
     [user.id],
   );
   const bookmarks = await query<{ partner: string; content: string; sticker: string | null; created_at: Date }>(
@@ -743,6 +774,7 @@ api.get('/api/me/export', async (c) => {
       editedAt: m.edited_at ? toIsoRequired(m.edited_at) : null,
       deletedAt: m.deleted_at ? toIsoRequired(m.deleted_at) : null,
       expiresAt: m.expires_at ? toIsoRequired(m.expires_at) : null,
+      voiceDurationMs: m.voice_duration_ms,
     })),
     bookmarks: bookmarks.map((b) => ({
       partner: b.partner,
@@ -851,6 +883,62 @@ api.delete('/api/push/token', async (c) => {
   const body = parseBody(z.object({ token: z.string() }), await jsonBody(c));
   await exec('DELETE FROM push_tokens WHERE token = $1 AND user_id = $2', [body.token, user.id]);
   return c.json({ ok: true });
+});
+
+// --- Media (voice notes) ---------------------------------------------------------
+
+const VOICE_MIME_TYPES = new Set([
+  'audio/webm', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac',
+  'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/3gpp',
+]);
+const VOICE_MAX_DURATION_MS = 5 * 60_000;
+
+api.post('/api/media/voice', async (c) => {
+  const user = c.get('user');
+  if (!withinLimit(`voice:${user.id}`, 30, 3600_000)) throw tooMany('common.rate_limited');
+  const form = await c.req.parseBody();
+  const file = form['file'];
+  if (!file || typeof file === 'string') throw badRequest('chat.voice_invalid');
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (!VOICE_MIME_TYPES.has(mime)) throw badRequest('chat.voice_invalid');
+  if (file.size <= 0) throw badRequest('chat.voice_invalid');
+  if (file.size > config.voiceMaxBytes) throw badRequest('chat.voice_too_large');
+  const durationMs = Math.round(Number(form['durationMs']));
+  if (!Number.isFinite(durationMs) || durationMs < 300 || durationMs > VOICE_MAX_DURATION_MS) {
+    throw badRequest('chat.voice_invalid');
+  }
+
+  const data = Buffer.from(await file.arrayBuffer());
+  const storageKey = newStorageKey();
+  await saveMediaFile(storageKey, data);
+  const row = await one<{ id: number }>(
+    `INSERT INTO media (user_id, kind, mime, size_bytes, duration_ms, storage_key)
+     VALUES ($1, 'voice', $2, $3, $4, $5) RETURNING id`,
+    [user.id, mime, data.length, durationMs, storageKey],
+  );
+  recordHit(`voice:${user.id}`);
+  return c.json({ media: { id: (row as { id: number }).id, durationMs, mime } }, 201);
+});
+
+api.get('/api/media/:id', async (c) => {
+  const mediaId = intParam(c.req.param('id'), 'common.not_found');
+  const viewer = verifyMediaToken(mediaId, {
+    v: c.req.query('v'),
+    exp: c.req.query('exp'),
+    sig: c.req.query('sig'),
+  });
+  if (viewer === null) throw unauthorized('auth.required');
+  const row = await one<{ storage_key: string; mime: string }>(
+    'SELECT storage_key, mime FROM media WHERE id = $1',
+    [mediaId],
+  );
+  if (!row) throw notFound('common.not_found');
+  const data = await readMediaFile(row.storage_key);
+  if (!data) throw notFound('common.not_found');
+  c.header('content-type', row.mime);
+  c.header('cache-control', 'private, max-age=3600');
+  c.header('x-content-type-options', 'nosniff');
+  return c.body(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
 });
 
 // --- Directory / home -----------------------------------------------------------
@@ -1002,6 +1090,14 @@ api.get('/api/chats/:id/messages', async (c) => {
   return c.json(await fetchLastMessages(chat.id, user.id, 50));
 });
 
+api.get('/api/search/messages', async (c) => {
+  const user = c.get('user');
+  const q = (c.req.query('q') ?? '').trim();
+  if (q === '') return c.json({ results: [] });
+  if (q.length > 100) throw badRequest('validation.invalid');
+  return c.json({ results: await searchAllMessages(user.id, q) });
+});
+
 api.get('/api/chats/:id/search', async (c) => {
   const user = c.get('user');
   const chatId = intParam(c.req.param('id'), 'chat.not_found');
@@ -1015,6 +1111,7 @@ api.get('/api/chats/:id/search', async (c) => {
 const sendMessageSchema = z.object({
   content: z.string().optional(),
   sticker: z.string().optional().nullable(),
+  voiceId: z.number().int().positive().optional(),
   replyToId: z.number().int().positive().optional().nullable(),
 });
 
@@ -1026,7 +1123,19 @@ api.post('/api/chats/:id/messages', async (c) => {
 
   let content = '';
   let sticker: string | null = null;
-  if (body.sticker) {
+  let mediaId: number | null = null;
+  if (body.voiceId !== undefined) {
+    if (body.sticker || (body.content ?? '').trim() !== '') throw badRequest('chat.message_invalid');
+    // One-time use: a voice upload can be attached to exactly one message.
+    const media = await one<{ id: number }>(
+      `SELECT id FROM media
+        WHERE id = $1 AND user_id = $2 AND kind = 'voice'
+          AND NOT EXISTS (SELECT 1 FROM messages WHERE media_id = media.id)`,
+      [body.voiceId, user.id],
+    );
+    if (!media) throw badRequest('chat.voice_invalid');
+    mediaId = media.id;
+  } else if (body.sticker) {
     if (!(MESSAGE_STICKERS as readonly string[]).includes(body.sticker)) throw badRequest('chat.sticker_invalid');
     sticker = body.sticker;
   } else {
@@ -1056,16 +1165,17 @@ api.post('/api/chats/:id/messages', async (c) => {
   }
 
   const inserted = await one<{ id: number }>(
-    `INSERT INTO messages (chat_id, user_id, content, sticker, reply_to_id, expires_at)
-     VALUES ($1, $2, $3, $4, $5,
-       CASE WHEN $6 > 0 THEN NOW() + make_interval(secs => $6) ELSE NULL END)
+    `INSERT INTO messages (chat_id, user_id, content, sticker, media_id, reply_to_id, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6,
+       CASE WHEN $7 > 0 THEN NOW() + make_interval(secs => $7) ELSE NULL END)
      RETURNING id`,
-    [chat.id, user.id, content, sticker, replyToId, chat.disappearing_seconds],
+    [chat.id, user.id, content, sticker, mediaId, replyToId, chat.disappearing_seconds],
   );
   const messageId = (inserted as { id: number }).id;
   for (const [key] of checks) recordHit(key);
 
   await emitMessageNew(chat, messageId);
+  queueLinkPreview(chat, messageId, content);
   const message = await visibleMessageForUser(messageId, user.id, chat);
   await notifyNewMessage(chat, message, { senderLabel: user.username, excludeUserIds: [user.id] });
   return c.json({ message }, 201);
@@ -1081,13 +1191,15 @@ api.patch('/api/messages/:id', async (c) => {
   await assertNotBlocked(chat);
   if (isRemoved(message)) throw conflict('chat.message_deleted');
   if (message.sticker) throw badRequest('chat.sticker_edit');
+  if (message.media_id !== null) throw badRequest('chat.media_edit');
   if (Date.now() - new Date(message.created_at).getTime() > MESSAGE_EDIT_WINDOW_S * 1000) {
     throw badRequest('chat.edit_window');
   }
   await exec(
-    'UPDATE messages SET content = $1, edited_at = NOW(), updated_at = NOW() WHERE id = $2',
+    'UPDATE messages SET content = $1, edited_at = NOW(), updated_at = NOW(), link_preview = NULL WHERE id = $2',
     [content, messageId],
   );
+  queueLinkPreview(chat, messageId, content);
   await emitMessageUpdated(chat, messageId);
   return c.json({ message: await visibleMessageForUser(messageId, user.id, chat) });
 });
@@ -1107,6 +1219,36 @@ api.delete('/api/messages/:id', async (c) => {
   await emitMessageUpdated(chat, messageId);
   await emitPinned(chat);
   return c.json({ message: await visibleMessageForUser(messageId, user.id, chat) });
+});
+
+api.post('/api/messages/:id/forward', async (c) => {
+  const user = c.get('user');
+  const messageId = intParam(c.req.param('id'), 'chat.message_not_found');
+  const body = parseBody(z.object({ toChatId: z.number().int().positive() }), await jsonBody(c));
+  const { message, chat } = await loadMessageWithChat(messageId, user.id);
+  if (isRemoved(message)) throw conflict('chat.message_deleted');
+  await assertNotBlocked(chat);
+
+  const target = await getChatForUser(body.toChatId, user.id);
+  await assertAccepted(target.chat);
+  await assertNotBlocked(target.chat);
+  if (target.chat.id === chat.id) throw badRequest('chat.forward_same_chat');
+
+  const checks = assertWithinMessageLimits(user);
+  const inserted = await one<{ id: number }>(
+    `INSERT INTO messages (chat_id, user_id, content, sticker, media_id, forwarded, expires_at)
+     VALUES ($1, $2, $3, $4, $5, TRUE,
+       CASE WHEN $6 > 0 THEN NOW() + make_interval(secs => $6) ELSE NULL END)
+     RETURNING id`,
+    [target.chat.id, user.id, message.content, message.sticker, message.media_id, target.chat.disappearing_seconds],
+  );
+  const forwardedId = (inserted as { id: number }).id;
+  for (const [key] of checks) recordHit(key);
+  await emitMessageNew(target.chat, forwardedId);
+  queueLinkPreview(target.chat, forwardedId, message.content);
+  const forwarded = await visibleMessageForUser(forwardedId, user.id, target.chat);
+  await notifyNewMessage(target.chat, forwarded, { senderLabel: user.username, excludeUserIds: [user.id] });
+  return c.json({ message: forwarded }, 201);
 });
 
 api.post('/api/messages/:id/reactions', async (c) => {

@@ -33,7 +33,7 @@ One TypeScript codebase for all three platforms:
 - **Accounts**: register, login, logout, refresh-token rotation (30 days), Argon2id password hashing (legacy scrypt upgrade), profile (username, avatar, language), password change, account deletion. **Account recovery**: optional recovery email at signup (or Profile → Security, password-confirmed) with a 6-digit code valid 10 minutes, single-use and attempt-limited (HMAC-SHA256 stored, SMTP configurable); plus 10 single-use high-entropy offline recovery codes shown once at signup as a backup. Password reset from the login screen consumes the code atomically, revokes every old session and logs the user in on the new device; endpoints are rate-limited and never reveal whether an account/email exists.
 - **Privacy & data**: versioned Terms/Privacy acceptance (re-asked when `LEGAL_VERSION` changes, with an in-app `/legal` notice), opt-in "last seen" (the timestamp is erased when disabled), active sessions list with per-device revoke (token and realtime socket invalidated immediately), full account export as JSON, and hourly retention cleanup of expired tokens and one-time codes.
 - **Chat requests (anti-spam)**: exact-username search, introduction message (1 per request), accept / decline / cancel, daily new-contact limits.
-- **1:1 real-time chat**: text messages, **pigeon stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
+- **1:1 real-time chat**: text messages, **voice notes** (record/upload/play), **pigeon stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, **global message search**, **forwarding** to another conversation, **link previews** (server-side OpenGraph fetch with SSRF protection), bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
 - **The pigeon**: adoption request/accept/decline/cancel, random name & personality (5), hunger that grows over time (read-time formula, no background process needed), feeding, spontaneous coos with personality- and hunger-specific phrases and hourly/daily caps, **look customisation** (9 plumages, 9 eye colours, 8 foods, 18 accessories across 5 zones) shared live by the couple and applied to every animation.
 - **Nest screen**: big animated pigeon, hunger bar, feed, "let the pigeon fly", full style editor with instant preview.
 - **In-app notifications**: toast (and browser Notification on web) for messages in other chats; Expo push tokens registered on native.
@@ -84,6 +84,7 @@ Create two accounts (e.g. one in the browser, one in a private window or on your
 | `PIGEON_TICK_MS` | server | `20000` | how often hungry pigeons may coo |
 | `CORS_ORIGINS` | server | _(empty)_ | extra comma-separated web origins; localhost / Expo clients are always allowed |
 | `SMTP_HOST` · `SMTP_PORT` · `SMTP_SECURE` · `SMTP_USER` · `SMTP_PASS` · `SMTP_FROM` | server | host unset → code logged to server console | SMTP for 6-digit account-recovery emails |
+| `UPLOAD_DIR` · `VOICE_MAX_BYTES` | server | `./uploads` · `5242880` | Where voice files are stored (mounted as the `uploads` volume in Docker) and their max size |
 | `JWT_SECRET`, `CORS_ORIGINS`, `SMTP_*` | root `.env` (docker compose) | — | passed to the `server` container |
 
 ---
@@ -217,7 +218,9 @@ All routes are under `/api`, JSON in/out, `Authorization: Bearer <accessToken>` 
 | `GET /api/chats/:id` | Full chat state (last 50 messages, flags, pinned, pigeon, receipts) |
 | `GET /api/chats/:id/messages?after=&before=` | Catch-up / pagination |
 | `GET /api/chats/:id/search?q=` | In-chat search |
-| `POST /api/chats/:id/messages` | Send text `{content, replyToId?}` or sticker `{sticker}` |
+| `POST /api/chats/:id/messages` | Send text `{content, replyToId?}`, sticker `{sticker}` or voice `{voiceId}` |
+| `POST /api/media/voice` · `GET /api/media/:id` | Upload a voice note (multipart) · stream it via a short-lived signed URL |
+| `GET /api/search/messages?q=` · `POST /api/messages/:id/forward` | Search all conversations · forward a message to another chat |
 | `PATCH /api/messages/:id` · `DELETE /api/messages/:id` | Edit (15 min) / delete for everyone |
 | `POST /api/messages/:id/reactions` | Toggle/set your reaction |
 | `POST /api/messages/:id/bookmark` | Toggle bookmark |

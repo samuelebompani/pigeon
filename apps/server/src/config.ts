@@ -36,4 +36,7 @@ export const config = {
   smtpUser: env('SMTP_USER', ''),
   smtpPass: env('SMTP_PASS', ''),
   smtpFrom: env('SMTP_FROM', 'Pigeon <no-reply@pigeon.local>'),
+  // Voice notes: files on disk under uploadDir, metadata in Postgres.
+  uploadDir: env('UPLOAD_DIR', './uploads'),
+  voiceMaxBytes: Number(env('VOICE_MAX_BYTES', String(5 * 1024 * 1024))),
 };

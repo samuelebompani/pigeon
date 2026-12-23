@@ -4,6 +4,7 @@ dist/
 web-build/
 *.tsbuildinfo
 .env
+uploads/
 .env.local
 .DS_Store
 npm-debug.log*

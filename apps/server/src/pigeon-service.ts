@@ -35,6 +35,7 @@ import {
 } from './pigeon-registry';
 import { emitMessageNew, emitMessageRemoved, emitPigeon, emitPinned } from './events';
 import { notifyNewMessage, pigeonSenderLabel } from './notifications';
+import { deleteMediaFiles } from './media';
 
 async function requirePigeonChat(chatId: number, meId: number): Promise<ChatRow> {
   const { chat } = await getChatForUser(chatId, meId);
@@ -423,6 +424,18 @@ export async function runMaintenance(nowMs = Date.now()): Promise<void> {
   await exec("DELETE FROM email_codes WHERE created_at < NOW() - INTERVAL '1 day'");
   await exec("DELETE FROM push_tokens WHERE updated_at < NOW() - INTERVAL '365 days'");
   await exec("DELETE FROM contact_requests WHERE created_at < NOW() - INTERVAL '365 days'");
+
+  // Voice notes no longer attached to any message: remove the rows and the files.
+  const orphanMedia = await query<{ id: number; storage_key: string }>(
+    `SELECT md.id, md.storage_key
+       FROM media md
+      WHERE md.created_at < NOW() - INTERVAL '1 day'
+        AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.media_id = md.id)`,
+  );
+  if (orphanMedia.length > 0) {
+    await deleteMediaFiles(orphanMedia.map((m) => m.storage_key));
+    await exec('DELETE FROM media WHERE id = ANY($1::bigint[])', [orphanMedia.map((m) => m.id)]);
+  }
 
   const chats = await query<{ chat_id: number; n: number }>(
     'SELECT chat_id, COUNT(*)::int AS n FROM messages GROUP BY chat_id HAVING COUNT(*) > $1',

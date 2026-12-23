@@ -10,6 +10,7 @@ import {
   type DovecotePigeon,
   type HomePayload,
   type Message,
+  type MessageSearchItem,
   type PigeonState,
   type Reaction,
   type RequestSummary,
@@ -17,6 +18,7 @@ import {
 } from '@pigeon/shared';
 import { one, query, toIso, toIsoRequired } from './db';
 import { publicUser, type UserRow } from './auth';
+import { mediaUrl } from './media';
 import { notFound } from './errors';
 
 export type ChatRow = {
@@ -277,6 +279,12 @@ type MessageRow = {
   user_id: number | null;
   content: string;
   sticker: string | null;
+  forwarded: boolean;
+  link_preview: Message['linkPreview'];
+  media_id: number | null;
+  md_id: number | null;
+  md_mime: string | null;
+  md_duration_ms: number | null;
   reply_to_id: number | null;
   created_at: Date;
   updated_at: Date;
@@ -288,6 +296,7 @@ type MessageRow = {
   r_user_id: number | null;
   r_content: string | null;
   r_sticker: string | null;
+  r_media_id: number | null;
   r_deleted_at: Date | null;
   r_expired_at: Date | null;
   r_expires_at: Date | null;
@@ -296,15 +305,18 @@ type MessageRow = {
 };
 
 const MESSAGE_SELECT = `
-SELECT m.id, m.chat_id, m.user_id, m.content, m.sticker, m.reply_to_id,
-       m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.expires_at, m.expired_at,
+SELECT m.id, m.chat_id, m.user_id, m.content, m.sticker, m.forwarded, m.link_preview, m.media_id,
+       md.id AS md_id, md.mime AS md_mime, md.duration_ms AS md_duration_ms,
+       m.reply_to_id, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.expires_at, m.expired_at,
        r.id AS r_id, r.user_id AS r_user_id, r.content AS r_content, r.sticker AS r_sticker,
+       r.media_id AS r_media_id,
        r.deleted_at AS r_deleted_at, r.expired_at AS r_expired_at, r.expires_at AS r_expires_at,
        EXISTS (SELECT 1 FROM message_bookmarks mb WHERE mb.message_id = m.id AND mb.user_id = $1) AS bookmarked,
        COALESCE((SELECT json_agg(json_build_object('emoji', rx.emoji, 'userId', rx.user_id) ORDER BY rx.created_at)
                    FROM message_reactions rx WHERE rx.message_id = m.id), '[]'::json) AS reactions
   FROM messages m
   LEFT JOIN messages r ON r.id = m.reply_to_id
+  LEFT JOIN media md ON md.id = m.media_id
 `;
 
 function aggregateReactions(raw: Array<{ emoji: string; userId: number }> | null, viewerId: number): Reaction[] {
@@ -336,6 +348,7 @@ export function mapMessageRow(row: MessageRow, viewerId: number, nowMs = Date.no
       userId: row.r_user_id,
       content: rRemoved ? '' : (row.r_content ?? ''),
       sticker: rRemoved ? null : row.r_sticker,
+      voice: !rRemoved && row.r_media_id !== null,
       deleted: rRemoved,
     };
   }
@@ -346,6 +359,17 @@ export function mapMessageRow(row: MessageRow, viewerId: number, nowMs = Date.no
     userId: row.user_id,
     content: removed ? '' : row.content,
     sticker: removed ? null : row.sticker,
+    forwarded: Boolean(row.forwarded),
+    linkPreview: removed ? null : (row.link_preview ?? null),
+    voice:
+      removed || row.md_id === null
+        ? null
+        : {
+            mediaId: row.md_id,
+            durationMs: row.md_duration_ms ?? 0,
+            mime: row.md_mime ?? 'audio/webm',
+            url: mediaUrl(row.md_id, viewerId),
+          },
     replyToId: row.reply_to_id,
     replyTo,
     reactions: removed ? [] : aggregateReactions(row.reactions, viewerId),
@@ -355,7 +379,7 @@ export function mapMessageRow(row: MessageRow, viewerId: number, nowMs = Date.no
     deletedAt: deleted ? toIsoRequired(row.deleted_at as Date) : null,
     expiresAt: toIso(row.expires_at),
     bookmarked: Boolean(row.bookmarked),
-    canEdit: !removed && row.user_id === viewerId && !row.sticker
+    canEdit: !removed && row.user_id === viewerId && !row.sticker && row.media_id === null
       && nowMs - new Date(row.created_at).getTime() <= MESSAGE_EDIT_WINDOW_S * 1000,
     canDelete: !removed && row.user_id === viewerId,
   };
@@ -418,6 +442,35 @@ export async function searchMessages(chatId: number, viewerId: number, search: s
     [viewerId, chatId, `%${escaped}%`],
   );
   return rows.map((r) => mapMessageRow(r, viewerId));
+}
+
+/** Full-text-ish search across every conversation of the viewer (newest first). */
+export async function searchAllMessages(viewerId: number, search: string): Promise<MessageSearchItem[]> {
+  const escaped = search.replace(/[!%_]/g, (ch) => `!${ch}`);
+  const rows = await query<MessageRow>(
+    `${MESSAGE_SELECT}
+      WHERE m.chat_id IN (SELECT id FROM chats WHERE user_a_id = $1 OR user_b_id = $1)
+        AND ${VISIBLE} AND m.deleted_at IS NULL
+        AND m.content ILIKE $2 ESCAPE '!'
+      ORDER BY m.id DESC LIMIT 50`,
+    [viewerId, `%${escaped}%`],
+  );
+  const partners = new Map<number, UserRow>();
+  const items: MessageSearchItem[] = [];
+  for (const row of rows) {
+    const chat = await getChatRow(row.chat_id);
+    if (!chat) continue;
+    const partnerId = partnerIdOf(chat, viewerId);
+    let partner = partners.get(partnerId);
+    if (!partner) {
+      const found = await one<UserRow>('SELECT * FROM users WHERE id = $1', [partnerId]);
+      if (!found) continue;
+      partner = found;
+      partners.set(partnerId, found);
+    }
+    items.push({ chatId: chat.id, partner: publicUser(partner), message: mapMessageRow(row, viewerId) });
+  }
+  return items;
 }
 
 // --- Chat state -------------------------------------------------------------

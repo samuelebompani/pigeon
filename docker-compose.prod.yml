@@ -37,6 +37,9 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-Pigeon <no-reply@pigeon.local>}
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -61,6 +64,7 @@ services:
       - server
 
 volumes:
+  uploads:
   pgdata:
   caddy_data:
   caddy_config:

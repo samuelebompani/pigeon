@@ -1,10 +1,11 @@
 import React from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Message, PigeonStyle, PublicUser } from '@pigeon/shared';
 import { colors, fonts, radius, shadow } from '../theme';
 import { useI18n } from '../i18n';
 import { formatTime } from '../format';
 import { Pip } from './Pip';
+import { VoiceNote } from './VoiceNote';
 
 type Props = {
   message: Message;
@@ -163,13 +164,53 @@ export function MessageBubble({
                   ? t('chat.deleted')
                   : reply.sticker
                     ? t(`sticker.${reply.sticker}`)
-                    : reply.content}
+                    : reply.voice
+                      ? `🎤 ${t('chat.voice')}`
+                      : reply.content}
               </Text>
             </View>
           ) : null}
-          <Text style={[styles.text, isMine ? styles.textMine : styles.textTheirs]} selectable={Platform.OS === 'web'}>
-            {message.content}
-          </Text>
+          {message.forwarded ? (
+            <Text style={[styles.forwarded, isMine ? styles.forwardedMine : null]}>
+              ↪ {t('chat.forwarded')}
+            </Text>
+          ) : null}
+          {message.voice ? (
+            <VoiceNote voice={message.voice} isMine={isMine} />
+          ) : (
+            <Text style={[styles.text, isMine ? styles.textMine : styles.textTheirs]} selectable={Platform.OS === 'web'}>
+              {message.content}
+            </Text>
+          )}
+          {message.linkPreview ? (
+            <Pressable
+              onPress={() => void Linking.openURL(message.linkPreview!.url)}
+              accessibilityRole="link"
+              accessibilityLabel={message.linkPreview.title ?? message.linkPreview.url}
+              style={[styles.preview, isMine ? styles.previewMine : null]}
+            >
+              {message.linkPreview.image ? (
+                <Image source={{ uri: message.linkPreview.image }} style={styles.previewImage} resizeMode="cover" />
+              ) : null}
+              <View style={styles.previewBody}>
+                {message.linkPreview.siteName ? (
+                  <Text style={styles.previewSite} numberOfLines={1}>
+                    {message.linkPreview.siteName}
+                  </Text>
+                ) : null}
+                {message.linkPreview.title ? (
+                  <Text style={[styles.previewTitle, isMine ? styles.previewTitleMine : null]} numberOfLines={2}>
+                    {message.linkPreview.title}
+                  </Text>
+                ) : null}
+                {message.linkPreview.description ? (
+                  <Text style={styles.previewDesc} numberOfLines={2}>
+                    {message.linkPreview.description}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          ) : null}
           {meta}
         </Pressable>
         {reactions}
@@ -202,6 +243,23 @@ const styles = StyleSheet.create({
   text: { fontSize: 15.5, lineHeight: 22, fontFamily: fonts.regular },
   textMine: { color: colors.white },
   textTheirs: { color: colors.textStrong },
+  forwarded: { fontFamily: fonts.medium, fontSize: 11, color: colors.muted, marginBottom: 2 },
+  preview: {
+    marginTop: 6,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: colors.surface2,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  previewMine: { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.28)' },
+  previewImage: { width: '100%', height: 110, backgroundColor: colors.surface3 },
+  previewBody: { paddingHorizontal: 10, paddingVertical: 8, gap: 1 },
+  previewSite: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.primary, textTransform: 'uppercase' },
+  previewTitle: { fontFamily: fonts.semibold, fontSize: 13, color: colors.textStrong, lineHeight: 17 },
+  previewTitleMine: { color: colors.white },
+  previewDesc: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, lineHeight: 16 },
+  forwardedMine: { color: 'rgba(255,255,255,0.8)' },
   metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5, marginTop: 3 },
   metaText: { fontFamily: fonts.mono, fontSize: 10, color: colors.faint },
   metaMine: { color: 'rgba(255,255,255,0.76)' },

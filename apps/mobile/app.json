@@ -43,7 +43,8 @@
       ],
       "expo-status-bar",
       "expo-font",
-      "expo-updates"
+      "expo-updates",
+      "expo-audio"
     ],
     "experiments": {
       "typedRoutes": false

@@ -269,6 +269,15 @@ export default function HomeScreen() {
             </View>
             <Button title={t('home.searchSubmit')} onPress={runSearch} loading={searching} />
           </View>
+          <Pressable
+            onPress={() => router.push('/search' as never)}
+            accessibilityRole="button"
+            style={styles.searchAllRow}
+          >
+            <Ionicons name="chatbubbles-outline" size={15} color={colors.primary} />
+            <Text style={styles.searchAllText}>{t('home.searchAllMessages')}</Text>
+            <Ionicons name="chevron-forward" size={15} color={colors.faint} />
+          </Pressable>
 
           {result === null ? (
             <Text style={styles.mutedText}>{t('home.searchEmpty')}</Text>
@@ -480,6 +489,8 @@ function ConversationRow({
     preview = t('home.lastDeleted');
   } else if (last.sticker) {
     preview = t('home.lastSticker');
+  } else if (last.voice) {
+    preview = `🎤 ${t('chat.voice')}`;
   } else if (last.userId === null) {
     preview = `🕊️ ${last.content}`;
   } else if (last.userId === myId) {
@@ -617,6 +628,14 @@ const styles = StyleSheet.create({
   cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   cardTitle: { fontFamily: fonts.semibold, fontSize: 15, color: colors.textStrong },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchAllRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 7,
+    paddingHorizontal: 2,
+  },
+  searchAllText: { flex: 1, fontFamily: fonts.medium, fontSize: 13, color: colors.primaryDeep },
   mutedText: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, lineHeight: 19 },
   mutedSmall: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, lineHeight: 17 },
   resultCard: {
