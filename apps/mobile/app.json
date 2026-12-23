@@ -21,7 +21,9 @@
       "adaptiveIcon": {
         "backgroundColor": "#4a6b83",
         "foregroundImage": "./assets/adaptive-icon.png"
-      }
+      },
+      "versionCode": 2,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",

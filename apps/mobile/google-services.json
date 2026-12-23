@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "564023773104",
+    "project_id": "pigeon-fdcb9",
+    "storage_bucket": "pigeon-fdcb9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:564023773104:android:5383c06c954c8c9bf13875",
+        "android_client_info": {
+          "package_name": "com.pigeon.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBRJM1Z0Uw7H0y__8Spn-92e2pI14pc5cw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
