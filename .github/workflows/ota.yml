@@ -51,7 +51,7 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish EAS Update
+      - name: Publish EAS Update (preview)
         if: steps.native.outputs.skip != 'true'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -67,5 +67,24 @@ jobs:
           npx --yes eas-cli@latest update \
             --branch preview \
             --environment preview \
+            --message "${MESSAGE}" \
+            --non-interactive
+
+      - name: Publish EAS Update (production)
+        if: steps.native.outputs.skip != 'true'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL: https://62.83.165.102.sslip.io
+        run: |
+          set -euo pipefail
+          if [ -z "${EXPO_TOKEN}" ]; then
+            echo "::error::Missing EXPO_TOKEN secret. Create a token at https://expo.dev/settings/access-tokens and add it in GitHub → Settings → Secrets and variables → Actions as EXPO_TOKEN."
+            exit 1
+          fi
+          cd apps/mobile
+          MESSAGE="$(git log -1 --pretty=%s)"
+          npx --yes eas-cli@latest update \
+            --branch production \
+            --environment production \
             --message "${MESSAGE}" \
             --non-interactive
