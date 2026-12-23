@@ -24,7 +24,7 @@ export function PersonalityReveal({
   const active = pigeon?.status === 'active' ? pigeon : null;
   const personality = active?.personality ?? 'chaotic';
   const profile = behaviourProfile(personality, active?.stage);
-  const name = active?.name ?? 'Pip';
+  const name = active?.name ?? t('avatar.pigeon');
 
   return (
     <Sheet visible={visible && active !== null} onClose={onClose} maxWidth={460}>

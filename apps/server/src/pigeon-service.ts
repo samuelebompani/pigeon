@@ -27,6 +27,12 @@ import {
   type PigeonRow,
 } from './chat-service';
 import { ensureDovecote, releasePigeonToDovecote } from './dovecote';
+import {
+  ensureDovecoteRegistry,
+  markRegistry,
+  setDovecoteRegistry,
+  syncRegistryStyle,
+} from './pigeon-registry';
 import { emitMessageNew, emitMessageRemoved, emitPigeon, emitPinned } from './events';
 import { notifyNewMessage, pigeonSenderLabel } from './notifications';
 
@@ -95,6 +101,8 @@ export async function requestPigeon(chatId: number, meId: number, poolId?: numbe
         'UPDATE dovecote SET reserved_chat_id = $1, reserved_at = NOW() WHERE id = $2',
         [chat.id, candidate.id],
       );
+      const registryId = await ensureDovecoteRegistry(client, candidate);
+      await markRegistry(client, registryId, { status: 'reserved', chatId: chat.id });
       await client.query(
         'INSERT INTO pigeon_requests (chat_id, dovecote_id, requested_by) VALUES ($1, $2, $3)',
         [chat.id, candidate.id, meId],
@@ -125,16 +133,17 @@ export async function acceptPigeon(chatId: number, meId: number): Promise<void> 
     );
     const candidate = candidateRes.rows[0];
     if (!candidate) throw conflict('pigeon.conflict_no_candidate');
+    const registryId = await ensureDovecoteRegistry(client, candidate);
 
     if (pigeon && pigeon.status === 'active') {
-      // Swap: the old pigeon goes back to the shared pool, keeping its name, look and age.
+      // Swap: the old pigeon goes back to the shared pool, keeping its name, look and history.
       await releasePigeonToDovecote(client, pigeon);
       await client.query(
         `UPDATE pigeons
             SET requested_by = $1, name = $2, personality = $3, color = $4, eyes = $5,
                 food = $6, accessories = $7, stage = $8, hunger = $9,
-                hunger_updated_at = NOW(), last_spoke_at = NOW()
-          WHERE id = $10`,
+                hunger_updated_at = NOW(), last_spoke_at = NOW(), registry_id = $10
+          WHERE id = $11`,
         [
           request.requested_by,
           candidate.name,
@@ -145,6 +154,7 @@ export async function acceptPigeon(chatId: number, meId: number): Promise<void> 
           candidate.accessories,
           candidate.stage,
           PIGEON_START_HUNGER,
+          registryId,
           pigeon.id,
         ],
       );
@@ -153,8 +163,8 @@ export async function acceptPigeon(chatId: number, meId: number): Promise<void> 
       await client.query(
         `INSERT INTO pigeons
            (chat_id, status, requested_by, name, personality, color, eyes, food, accessories,
-            stage, hunger, hunger_updated_at, last_spoke_at)
-         VALUES ($1, 'active', $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
+            stage, hunger, hunger_updated_at, last_spoke_at, registry_id)
+         VALUES ($1, 'active', $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW(), $11)`,
         [
           chat.id,
           request.requested_by,
@@ -166,9 +176,11 @@ export async function acceptPigeon(chatId: number, meId: number): Promise<void> 
           candidate.accessories,
           candidate.stage,
           PIGEON_START_HUNGER,
+          registryId,
         ],
       );
     }
+    await markRegistry(client, registryId, { status: 'adopted', chatId: chat.id });
     await client.query('DELETE FROM dovecote WHERE id = $1', [candidate.id]);
     await client.query('DELETE FROM pigeon_requests WHERE chat_id = $1', [chat.id]);
 
@@ -194,6 +206,7 @@ export async function releasePendingPigeon(chatId: number): Promise<boolean> {
     );
     const request = requestRes.rows[0];
     if (!request) return false;
+    await setDovecoteRegistry(client, request.dovecote_id, { status: 'dovecote', chatId: null });
     await client.query(
       'UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL WHERE id = $1',
       [request.dovecote_id],
@@ -215,6 +228,7 @@ export async function cancelPigeon(chatId: number, meId: number, action: 'declin
     const mine = request.requested_by === meId;
     if (action === 'cancel' && !mine) throw conflict('pigeon.conflict_cancel_only_own');
     if (action === 'decline' && mine) throw conflict('pigeon.conflict_decline_only_other');
+    await setDovecoteRegistry(client, request.dovecote_id, { status: 'dovecote', chatId: null });
     await client.query(
       'UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL WHERE id = $1',
       [request.dovecote_id],
@@ -257,16 +271,17 @@ export async function stylePigeon(chatId: number, meId: number, input: Record<st
   await tx(async (client) => {
     const pigeon = await lockPigeon(client, chat.id);
     if (!pigeon || pigeon.status !== 'active') throw conflict('pigeon.conflict_no_active_style');
+    const accessories = style.accessories.length > 0 ? style.accessories.join(',') : null;
     await client.query(
       'UPDATE pigeons SET color = $1, eyes = $2, food = $3, accessories = $4 WHERE id = $5',
-      [
-        style.color,
-        style.eyes,
-        style.food,
-        style.accessories.length > 0 ? style.accessories.join(',') : null,
-        pigeon.id,
-      ],
+      [style.color, style.eyes, style.food, accessories, pigeon.id],
     );
+    await syncRegistryStyle(client, pigeon, {
+      color: style.color,
+      eyes: style.eyes,
+      food: style.food,
+      accessories,
+    });
   });
   await emitPigeon(chat);
 }
@@ -326,7 +341,7 @@ export async function runPigeonSpeakTick(nowMs = Date.now()): Promise<void> {
       );
       const messageId = inserted.rows[0].id as number;
       await emitMessageNew(chat, messageId);
-      await pushPigeonMessage(chat, messageId, pigeon.name ?? 'Pip', []);
+      await pushPigeonMessage(chat, messageId, pigeon.name ?? 'Piccione', []);
     } catch (err) {
       console.warn('[pigeon] speak tick failed for chat', pigeon.chat_id, (err as Error).message);
     }
@@ -358,10 +373,17 @@ export async function runMaintenance(nowMs = Date.now()): Promise<void> {
   // Keep the shared dovecote stocked and drop reservations whose request vanished.
   await ensureDovecote().catch((err) => console.warn('[dovecote] top-up failed:', (err as Error).message));
   await exec(
-    `UPDATE dovecote d
-        SET reserved_chat_id = NULL, reserved_at = NULL
-      WHERE d.reserved_chat_id IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM pigeon_requests r WHERE r.chat_id = d.reserved_chat_id)`,
+    `WITH released AS (
+       UPDATE dovecote d
+          SET reserved_chat_id = NULL, reserved_at = NULL
+        WHERE d.reserved_chat_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM pigeon_requests r WHERE r.chat_id = d.reserved_chat_id)
+       RETURNING d.registry_id
+     )
+     UPDATE pigeon_registry r
+        SET status = 'dovecote', chat_id = NULL, updated_at = NOW()
+       FROM released
+      WHERE r.id = released.registry_id`,
   );
   // Abandoned requests expire so the reserved pigeon can be adopted by someone else.
   await exec(
@@ -369,10 +391,26 @@ export async function runMaintenance(nowMs = Date.now()): Promise<void> {
        DELETE FROM pigeon_requests
         WHERE created_at < NOW() - make_interval(days => $1::int)
         RETURNING dovecote_id
+     ), released AS (
+       UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL
+        WHERE id IN (SELECT dovecote_id FROM stale)
+       RETURNING registry_id
      )
-     UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL
-      WHERE id IN (SELECT dovecote_id FROM stale)`,
+     UPDATE pigeon_registry r
+        SET status = 'dovecote', chat_id = NULL, updated_at = NOW()
+       FROM released
+      WHERE r.id = released.registry_id`,
     [PIGEON_REQUEST_TTL_DAYS],
+  );
+  // Reservations dropped by cascade (deleted pending chat) also free the registry row.
+  await exec(
+    `UPDATE pigeon_registry r
+        SET status = 'dovecote', chat_id = NULL, updated_at = NOW()
+      WHERE r.status = 'reserved'
+        AND NOT EXISTS (
+          SELECT 1 FROM dovecote d
+           WHERE d.registry_id = r.id AND d.reserved_chat_id IS NOT NULL
+        )`,
   );
 
   const cutoff = new Date(nowMs - PIGEON_MSG_RETENTION_DAYS * 86400_000);

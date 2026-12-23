@@ -341,7 +341,7 @@ export default function NestScreen() {
   }
 
   const partner = chat.partner;
-  const name = pigeon?.status === 'active' && pigeon.name ? pigeon.name : 'Pip';
+  const name = pigeon?.status === 'active' && pigeon.name ? pigeon.name : t('avatar.pigeon');
   const band = pigeon ? hungerBand(pigeon.hunger) : 'content';
 
   return (
@@ -403,7 +403,7 @@ export default function NestScreen() {
               size={170}
               style={pigeon.style}
             />
-            <Text style={styles.emptyTitle}>{pigeon.name ?? 'Pip'}</Text>
+            <Text style={styles.emptyTitle}>{pigeon.name ?? t('avatar.pigeon')}</Text>
             <View style={styles.chipRow}>
               <View style={styles.chip}>
                 <Text style={styles.chipText}>
@@ -595,8 +595,8 @@ export default function NestScreen() {
             {/* Style editor */}
             {style ? (
               <View style={styles.styleCard}>
-                <Text style={styles.sectionTitle}>{t('pigeon.styleTitle')}</Text>
-                <Text style={styles.mutedSmall}>{t('pigeon.styleIntro')}</Text>
+                <Text style={styles.sectionTitle}>{t('pigeon.styleTitle', { name })}</Text>
+                <Text style={styles.mutedSmall}>{t('pigeon.styleIntro', { name })}</Text>
 
                 <Text style={styles.groupTitle}>{t('pigeon.styleColor')}</Text>
                 <View style={styles.wrap}>

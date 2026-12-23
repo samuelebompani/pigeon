@@ -22,7 +22,7 @@ export async function notifyNewMessage(
     const body = isPigeon
       ? message.content
       : message.sticker
-        ? (user.locale === 'it' ? '🕊️ Sticker di Pip' : '🕊️ Pip sticker')
+        ? (user.locale === 'it' ? '🕊️ Sticker del piccione' : '🕊️ Pigeon sticker')
         : message.content.length > 140
           ? `${message.content.slice(0, 137)}…`
           : message.content;
@@ -36,5 +36,5 @@ export async function notifyNewMessage(
 
 export async function pigeonSenderLabel(chat: ChatRow): Promise<string> {
   const row = await one<{ name: string | null }>('SELECT name FROM pigeons WHERE chat_id = $1', [chat.id]);
-  return row?.name ?? 'Pip';
+  return row?.name ?? 'Piccione';
 }

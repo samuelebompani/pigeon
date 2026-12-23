@@ -44,6 +44,15 @@ const FOOD_EMOJI: Record<string, string> = {
 
 const HUNGER_COLORS = ['#4b9a6b', '#7da65c', '#d08a3a', '#c96945', colors.red];
 
+const STAGE_COLORS: Record<string, string> = {
+  baby: '#d99a3a',
+  young: '#5f8a5a',
+  adult: colors.primary,
+  elder: colors.violet,
+};
+
+type AdminTab = 'overview' | 'pigeons' | 'people' | 'safety';
+
 export default function AdminScreen() {
   const router = useRouter();
   const { session } = useAuth();
@@ -55,6 +64,7 @@ export default function AdminScreen() {
   const fourColumns = width >= 640;
 
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +99,12 @@ export default function AdminScreen() {
   );
 
   const cardStyle = twoColumns ? styles.cardHalf : undefined;
+  const tabs: { key: AdminTab; label: string; icon: IconName }[] = [
+    { key: 'overview', label: t('admin.tabOverview'), icon: 'stats-chart-outline' },
+    { key: 'pigeons', label: t('admin.tabPigeons'), icon: 'paw-outline' },
+    { key: 'people', label: t('admin.tabPeople'), icon: 'people-outline' },
+    { key: 'safety', label: t('admin.tabSafety'), icon: 'shield-checkmark-outline' },
+  ];
 
   return (
     <Screen maxWidth={960} tone="clear" edges={['top', 'left', 'right', 'bottom']}>
@@ -144,6 +160,7 @@ export default function AdminScreen() {
         </View>
       ) : (
         <ScrollView
+          key={tab}
           contentContainerStyle={styles.scroll}
           refreshControl={
             <RefreshControl
@@ -171,396 +188,473 @@ export default function AdminScreen() {
           </View>
           {error ? <Text style={styles.inlineError}>{error}</Text> : null}
 
-          {/* Hero summary */}
-          <View style={styles.heroRow}>
-            <HeroStat
-              icon="people-outline"
-              tint={colors.primary}
-              bg={colors.primarySoft}
-              label={t('admin.usersTotal')}
-              value={stats.users.total}
-              hint={`+${stats.users.new7d} · 7g`}
-            />
-            <HeroStat
-              icon="chatbubbles-outline"
-              tint={colors.greenStrong}
-              bg={colors.greenSoft}
-              label={t('admin.accepted')}
-              value={stats.chats.accepted}
-              hint={`${stats.chats.acceptanceRate}%`}
-            />
-            <HeroStat
-              icon="chatbubble-ellipses-outline"
-              tint={colors.beakDeep}
-              bg={colors.beakSoft}
-              label={t('admin.messagesTotal')}
-              value={stats.messages.total}
-              hint={`+${stats.messages.last24h} · 24h`}
-            />
-            <HeroStat
-              icon="paw-outline"
-              tint={colors.woodStrong}
-              bg={colors.woodPale}
-              label={t('admin.pigeonsActive')}
-              value={stats.pigeons.active}
-              hint={`${stats.pigeons.adoptionRate}%`}
-            />
+          {/* Tabs */}
+          <View style={styles.tabs}>
+            {tabs.map((item) => {
+              const active = tab === item.key;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => setTab(item.key)}
+                  style={[styles.tab, active ? styles.tabActive : null]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Ionicons name={item.icon} size={15} color={active ? colors.white : colors.primaryDeep} />
+                  <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
           </View>
 
-          {/* ============================== PIGEONS ============================== */}
-          <SectionHeader icon="paw-outline" title={t('admin.sectionPigeons')} />
-
-          <Card icon="egg-outline" title={t('admin.pigeons')} style={styles.cardFull}>
-            <View style={styles.pigeonBanner}>
-              <View style={styles.pigeonBannerMain}>
-                <View style={styles.pigeonBannerIcon}>
-                  <Text style={styles.pigeonBannerEmoji}>🕊️</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.pigeonBannerValue}>{stats.pigeons.active}</Text>
-                  <Text style={styles.pigeonBannerLabel}>{t('admin.pigeonsActive')}</Text>
-                </View>
-              </View>
-              <View style={styles.pigeonBannerSide}>
-                <Text style={styles.pigeonBannerPct}>{stats.pigeons.adoptionRate}%</Text>
-                <Text style={styles.pigeonBannerLabel}>{t('admin.adoptionRate')}</Text>
-              </View>
-            </View>
-            <StatGrid
-              columns={fourColumns ? 4 : 2}
-              items={[
-                { label: t('admin.pigeonsTotal'), value: stats.pigeons.total },
-                { label: t('admin.pigeonsPending'), value: stats.pigeons.pending },
-                { label: t('admin.pigeonsNew7d'), value: stats.pigeons.new7d },
-                { label: t('admin.pigeonsNew30d'), value: stats.pigeons.new30d },
-                { label: t('admin.pigeonsAvgAge'), value: stats.pigeons.avgAgeDays },
-                { label: t('admin.pigeonsWithoutPigeon'), value: stats.pigeons.withoutPigeon },
-                { label: t('admin.pigeonsCoverage'), value: `${stats.pigeons.accessories.coverageRate}%` },
-                { label: t('admin.pigeonsMessages'), value: stats.pigeons.activity.messages },
-              ]}
-            />
-          </Card>
-
-          {/* Hunger */}
-          <Card icon="flame-outline" title={t('admin.hunger')} style={cardStyle}>
-            <View style={styles.gauge}>
-              <View style={styles.gaugeHead}>
-                <Text style={styles.gaugeValue}>{stats.pigeons.hunger.avgHunger}%</Text>
-                <Text style={styles.mutedSmall}>
-                  {t('admin.hungerAvg', { percent: stats.pigeons.hunger.avgHunger })}
-                </Text>
-              </View>
-              <View style={styles.gaugeTrack}>
-                <View
-                  style={[
-                    styles.gaugeFill,
-                    {
-                      width: `${stats.pigeons.hunger.avgHunger}%`,
-                      backgroundColor:
-                        stats.pigeons.hunger.avgHunger >= 80
-                          ? colors.red
-                          : stats.pigeons.hunger.avgHunger >= 40
-                            ? '#d08a3a'
-                            : colors.green,
-                    },
-                  ]}
+          {tab === 'overview' ? (
+            <>
+              {/* Hero summary */}
+              <View style={styles.heroRow}>
+                <HeroStat
+                  icon="people-outline"
+                  tint={colors.primary}
+                  bg={colors.primarySoft}
+                  label={t('admin.usersTotal')}
+                  value={stats.users.total}
+                  hint={`+${stats.users.new7d} · 7g`}
+                />
+                <HeroStat
+                  icon="chatbubbles-outline"
+                  tint={colors.greenStrong}
+                  bg={colors.greenSoft}
+                  label={t('admin.accepted')}
+                  value={stats.chats.accepted}
+                  hint={`${stats.chats.acceptanceRate}%`}
+                />
+                <HeroStat
+                  icon="chatbubble-ellipses-outline"
+                  tint={colors.beakDeep}
+                  bg={colors.beakSoft}
+                  label={t('admin.messagesTotal')}
+                  value={stats.messages.total}
+                  hint={`+${stats.messages.last24h} · 24h`}
+                />
+                <HeroStat
+                  icon="paw-outline"
+                  tint={colors.woodStrong}
+                  bg={colors.woodPale}
+                  label={t('admin.pigeonsTotal')}
+                  value={stats.pigeons.total}
+                  hint={`+${stats.pigeons.new7d} · 7g`}
                 />
               </View>
-            </View>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.hungerMin'), value: `${stats.pigeons.hunger.minHunger}%` },
-                { label: t('admin.hungerMax'), value: `${stats.pigeons.hunger.maxHunger}%` },
-              ]}
-            />
-            <Text style={styles.subLabel}>{t('admin.hunger')}</Text>
-            <BarList
-              items={stats.pigeons.hunger.bands.map((band) => ({
-                key: band.key,
-                label:
-                  band.key === 'content'
-                    ? t('admin.hungerContent')
-                    : band.key === 'hungry'
-                      ? t('admin.hungerHungry')
-                      : t('admin.hungerDesperate'),
-                count: band.count,
-                color: band.key === 'content' ? colors.green : band.key === 'hungry' ? '#d08a3a' : colors.red,
-              }))}
-            />
-            <Text style={styles.subLabel}>{t('admin.hungerDistribution')}</Text>
-            <BarList
-              items={stats.pigeons.hunger.histogram.map((bucket, index) => ({
-                key: bucket.key,
-                label: `${bucket.key.replace('-', '–')}%`,
-                count: bucket.count,
-                color: HUNGER_COLORS[index] ?? colors.green,
-              }))}
-            />
-          </Card>
 
-          {/* Activity */}
-          <Card icon="fitness-outline" title={t('admin.pigeonsActivity')} style={cardStyle}>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.pigeonsSpoke24h'), value: stats.pigeons.activity.spoke24h },
-                { label: t('admin.pigeonsSpoke7d'), value: stats.pigeons.activity.spoke7d },
-                { label: t('admin.pigeonsNeverSpoke'), value: stats.pigeons.activity.neverSpoke },
-                { label: t('admin.pigeonsMessages'), value: stats.pigeons.activity.messages },
-                { label: t('admin.pigeonsMessagesPerPigeon'), value: stats.pigeons.activity.avgMessagesPerPigeon },
-              ]}
-            />
-            <Text style={styles.subLabel}>{t('admin.messages')}</Text>
-            <StatRow label={t('admin.pigeon')} value={stats.messages.pigeon} />
-            <StatRow label={t('admin.stickersCount')} value={stats.messages.stickers} />
-          </Card>
-
-          {/* Plumage */}
-          <Card icon="color-palette-outline" title={t('admin.pigeonsColors')} style={cardStyle}>
-            <BarList
-              items={stats.pigeons.colors.map((item) => ({
-                key: item.key,
-                label: t(`pip.color.${item.key}`),
-                count: item.count,
-                color: PIGEON_COLOR_SWATCH[item.key] ?? colors.primary,
-                leading: (
-                  <View
-                    style={[
-                      styles.swatch,
-                      { backgroundColor: PIGEON_COLOR_SWATCH[item.key] ?? colors.surface3 },
-                    ]}
-                  />
-                ),
-              }))}
-              emptyText={t('admin.pigeonsNoData')}
-            />
-          </Card>
-
-          {/* Eyes */}
-          <Card icon="eye-outline" title={t('admin.pigeonsEyes')} style={cardStyle}>
-            <BarList
-              items={stats.pigeons.eyes.map((item) => ({
-                key: item.key,
-                label: item.key === 'default' ? t('pigeon.styleEyesDefault') : t(`pip.eye.${item.key}`),
-                count: item.count,
-                color: item.key === 'default' ? colors.primary : PIGEON_EYE_SWATCH[item.key] ?? colors.primary,
-                leading: (
-                  <View
-                    style={[
-                      styles.swatch,
-                      {
-                        backgroundColor:
-                          item.key === 'default' ? colors.surface3 : PIGEON_EYE_SWATCH[item.key] ?? colors.surface3,
-                      },
-                    ]}
-                  />
-                ),
-              }))}
-              emptyText={t('admin.pigeonsNoData')}
-            />
-          </Card>
-
-          {/* Food */}
-          <Card icon="restaurant-outline" title={t('admin.pigeonsFoods')} style={cardStyle}>
-            <BarList
-              items={stats.pigeons.foods.map((item) => ({
-                key: item.key,
-                label: t(`pip.food.${item.key}`),
-                count: item.count,
-                color: colors.beak,
-                leading: <Text style={styles.barEmoji}>{FOOD_EMOJI[item.key] ?? '🍽️'}</Text>,
-              }))}
-              emptyText={t('admin.pigeonsNoData')}
-            />
-          </Card>
-
-          {/* Accessories */}
-          <Card icon="shirt-outline" title={t('admin.pigeonsAccessories')} style={cardStyle}>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.pigeonsCoverage'), value: `${stats.pigeons.accessories.coverageRate}%` },
-                { label: t('admin.pigeonsAccessoriesAvg'), value: stats.pigeons.accessories.avgPerPigeon },
-              ]}
-            />
-            <Text style={styles.subLabel}>{t('admin.pigeonsAccessoriesPopular')}</Text>
-            <BarList
-              items={stats.pigeons.accessories.popular.map((item) => ({
-                key: item.key,
-                label: t(`pip.acc.${item.key}`),
-                count: item.count,
-                color: colors.violet,
-              }))}
-              emptyText={t('admin.pigeonsNoAccessories')}
-            />
-          </Card>
-
-          {/* Personality */}
-          <Card icon="happy-outline" title={t('admin.pigeonsPersonalities')} style={cardStyle}>
-            <BarList
-              items={stats.personalities.map((item) => ({
-                key: item.key,
-                label: t(`pigeon.personality.${item.key}`),
-                count: item.count,
-                color: colors.violet,
-              }))}
-              emptyText={t('admin.pigeonsNoData')}
-            />
-          </Card>
-
-          {/* Pigeon names */}
-          <Card icon="sparkles-outline" title={t('admin.names')} style={styles.cardFull}>
-            {stats.pigeons.names.length === 0 ? (
-              <Text style={styles.mutedSmall}>{t('admin.noNames')}</Text>
-            ) : (
-              <>
-                <Text style={styles.mutedSmall}>
-                  {t('admin.pigeonsNamesCount', { count: stats.pigeons.names.length })}
-                </Text>
-                <View style={styles.namesWrap}>
-                  {stats.pigeons.names.map((name) => (
-                    <View key={name} style={styles.nameChip}>
-                      <Text style={styles.nameChipText}>{name}</Text>
-                    </View>
-                  ))}
+              {/* Trends */}
+              <Card icon="trending-up-outline" title={t('admin.trends')} style={styles.cardFull}>
+                <Text style={styles.subLabel}>{t('admin.trendMessages')}</Text>
+                <StackedBars points={stats.trends.messages} />
+                <View style={styles.legendRow}>
+                  <LegendDot color={colors.primary} label={t('admin.legendHuman')} />
+                  <LegendDot color={colors.beak} label={t('admin.legendPigeon')} />
                 </View>
-              </>
-            )}
-          </Card>
+                <View style={[styles.trendSplit, twoColumns ? styles.trendSplitRow : null]}>
+                  <View style={styles.trendHalf}>
+                    <Text style={styles.subLabel}>{t('admin.trendPigeons')}</Text>
+                    <SimpleBars points={stats.trends.pigeons} color={colors.wood} height={92} />
+                  </View>
+                  <View style={styles.trendHalf}>
+                    <Text style={styles.subLabel}>{t('admin.trendUsers')}</Text>
+                    <SimpleBars points={stats.trends.users} color={colors.neck} height={92} />
+                  </View>
+                </View>
+              </Card>
 
-          {/* ============================== OVERVIEW ============================== */}
-          <SectionHeader icon="stats-chart-outline" title={t('admin.sectionOverview')} />
+              {/* Pigeon registry quick summary */}
+              <Card icon="paw-outline" title={t('admin.pigeonsTrackedTitle')} style={styles.cardFull}>
+                <View style={styles.pigeonBanner}>
+                  <View style={styles.pigeonBannerMain}>
+                    <View style={styles.pigeonBannerIcon}>
+                      <Text style={styles.pigeonBannerEmoji}>🕊️</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pigeonBannerValue}>{stats.pigeons.total}</Text>
+                      <Text style={styles.pigeonBannerLabel}>{t('admin.pigeonsTotal')}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.pigeonBannerSide}>
+                    <Text style={styles.pigeonBannerPct}>{stats.pigeons.adoptionRate}%</Text>
+                    <Text style={styles.pigeonBannerLabel}>{t('admin.adoptionRate')}</Text>
+                  </View>
+                </View>
+                <StatGrid
+                  columns={fourColumns ? 4 : 2}
+                  items={[
+                    { label: t('admin.pigeonsActive'), value: stats.pigeons.active },
+                    { label: t('admin.pigeonsAdopted'), value: stats.pigeons.adopted },
+                    { label: t('admin.pigeonsInDovecote'), value: stats.pigeons.dovecote },
+                    { label: t('admin.pigeonsReserved'), value: stats.pigeons.reserved },
+                  ]}
+                />
+                <Text style={styles.mutedSmall}>{t('admin.pigeonsTrackedBody')}</Text>
+              </Card>
+            </>
+          ) : null}
 
-          {/* Trends */}
-          <Card icon="trending-up-outline" title={t('admin.trends')} style={styles.cardFull}>
-            <Text style={styles.subLabel}>{t('admin.trendMessages')}</Text>
-            <StackedBars points={stats.trends.messages} />
-            <View style={styles.legendRow}>
-              <LegendDot color={colors.primary} label={t('admin.legendHuman')} />
-              <LegendDot color={colors.beak} label={t('admin.legendPigeon')} />
-            </View>
-            <View style={[styles.trendSplit, twoColumns ? styles.trendSplitRow : null]}>
-              <View style={styles.trendHalf}>
-                <Text style={styles.subLabel}>{t('admin.trendPigeons')}</Text>
-                <SimpleBars points={stats.trends.pigeons} color={colors.wood} height={92} />
-              </View>
-              <View style={styles.trendHalf}>
-                <Text style={styles.subLabel}>{t('admin.trendUsers')}</Text>
-                <SimpleBars points={stats.trends.users} color={colors.neck} height={92} />
-              </View>
-            </View>
-          </Card>
+          {tab === 'pigeons' ? (
+            <>
+              {/* Registry summary */}
+              <Card icon="paw-outline" title={t('admin.pigeonsTrackedTitle')} style={styles.cardFull}>
+                <View style={styles.pigeonBanner}>
+                  <View style={styles.pigeonBannerMain}>
+                    <View style={styles.pigeonBannerIcon}>
+                      <Text style={styles.pigeonBannerEmoji}>🕊️</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pigeonBannerValue}>{stats.pigeons.total}</Text>
+                      <Text style={styles.pigeonBannerLabel}>{t('admin.pigeonsTotal')}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.pigeonBannerSide}>
+                    <Text style={styles.pigeonBannerPct}>{stats.pigeons.adoptionRate}%</Text>
+                    <Text style={styles.pigeonBannerLabel}>{t('admin.adoptionRate')}</Text>
+                  </View>
+                </View>
+                <Text style={styles.mutedSmall}>{t('admin.pigeonsTrackedBody')}</Text>
+                <StatGrid
+                  columns={fourColumns ? 4 : 2}
+                  items={[
+                    { label: t('admin.pigeonsActive'), value: stats.pigeons.active },
+                    { label: t('admin.pigeonsAdopted'), value: stats.pigeons.adopted },
+                    { label: t('admin.pigeonsInDovecote'), value: stats.pigeons.dovecote },
+                    { label: t('admin.pigeonsReserved'), value: stats.pigeons.reserved },
+                    { label: t('admin.pigeonsReturned'), value: stats.pigeons.returned },
+                    { label: t('admin.pigeonsAdoptions'), value: stats.pigeons.adoptions },
+                    { label: t('admin.pigeonsPending'), value: stats.pigeons.pending },
+                    { label: t('admin.pigeonsNew7d'), value: stats.pigeons.new7d },
+                    { label: t('admin.pigeonsNew30d'), value: stats.pigeons.new30d },
+                    { label: t('admin.pigeonsAvgAge'), value: stats.pigeons.avgAgeDays },
+                    { label: t('admin.pigeonsWithoutPigeon'), value: stats.pigeons.withoutPigeon },
+                    { label: t('admin.pigeonsCoverage'), value: `${stats.pigeons.accessories.coverageRate}%` },
+                  ]}
+                />
+              </Card>
 
-          {/* Users */}
-          <Card icon="people-outline" title={t('admin.users')} style={cardStyle}>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.usersTotal'), value: stats.users.total },
-                { label: t('admin.new24h'), value: stats.users.new24h },
-                { label: t('admin.new7d'), value: stats.users.new7d },
-                { label: t('admin.new30d'), value: stats.users.new30d },
-                { label: t('admin.active7d'), value: stats.activeUsers.d7 },
-                { label: t('admin.active30d'), value: stats.activeUsers.d30 },
-                { label: t('admin.receiptsOff'), value: stats.users.receiptsOff },
-              ]}
-            />
-          </Card>
+              {/* Hunger */}
+              <Card icon="flame-outline" title={t('admin.hunger')} style={cardStyle}>
+                <View style={styles.gauge}>
+                  <View style={styles.gaugeHead}>
+                    <Text style={styles.gaugeValue}>{stats.pigeons.hunger.avgHunger}%</Text>
+                    <Text style={styles.mutedSmall}>
+                      {t('admin.hungerAvg', { percent: stats.pigeons.hunger.avgHunger })}
+                    </Text>
+                  </View>
+                  <View style={styles.gaugeTrack}>
+                    <View
+                      style={[
+                        styles.gaugeFill,
+                        {
+                          width: `${stats.pigeons.hunger.avgHunger}%`,
+                          backgroundColor:
+                            stats.pigeons.hunger.avgHunger >= 80
+                              ? colors.red
+                              : stats.pigeons.hunger.avgHunger >= 40
+                                ? '#d08a3a'
+                                : colors.green,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.hungerMin'), value: `${stats.pigeons.hunger.minHunger}%` },
+                    { label: t('admin.hungerMax'), value: `${stats.pigeons.hunger.maxHunger}%` },
+                  ]}
+                />
+                <Text style={styles.subLabel}>{t('admin.hunger')}</Text>
+                <BarList
+                  items={stats.pigeons.hunger.bands.map((band) => ({
+                    key: band.key,
+                    label:
+                      band.key === 'content'
+                        ? t('admin.hungerContent')
+                        : band.key === 'hungry'
+                          ? t('admin.hungerHungry')
+                          : t('admin.hungerDesperate'),
+                    count: band.count,
+                    color: band.key === 'content' ? colors.green : band.key === 'hungry' ? '#d08a3a' : colors.red,
+                  }))}
+                />
+                <Text style={styles.subLabel}>{t('admin.hungerDistribution')}</Text>
+                <BarList
+                  items={stats.pigeons.hunger.histogram.map((bucket, index) => ({
+                    key: bucket.key,
+                    label: `${bucket.key.replace('-', '–')}%`,
+                    count: bucket.count,
+                    color: HUNGER_COLORS[index] ?? colors.green,
+                  }))}
+                />
+              </Card>
 
-          {/* Chats */}
-          <Card icon="chatbubbles-outline" title={t('admin.chats')} style={cardStyle}>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.chatsTotal'), value: stats.chats.total },
-                { label: t('admin.accepted'), value: stats.chats.accepted },
-                { label: t('admin.pending'), value: stats.chats.pending },
-                { label: t('admin.declined'), value: stats.chats.declined },
-                { label: t('admin.activeChats7d'), value: stats.chats.active7d },
-                { label: t('admin.activeChats30d'), value: stats.chats.active30d },
-                { label: t('admin.acceptanceRate'), value: `${stats.chats.acceptanceRate}%` },
-                { label: t('admin.avgMessages'), value: stats.chats.avgMessages },
-              ]}
-            />
-          </Card>
+              {/* Activity */}
+              <Card icon="fitness-outline" title={t('admin.pigeonsActivity')} style={cardStyle}>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.pigeonsSpoke24h'), value: stats.pigeons.activity.spoke24h },
+                    { label: t('admin.pigeonsSpoke7d'), value: stats.pigeons.activity.spoke7d },
+                    { label: t('admin.pigeonsNeverSpoke'), value: stats.pigeons.activity.neverSpoke },
+                    { label: t('admin.pigeonsMessages'), value: stats.pigeons.activity.messages },
+                    { label: t('admin.pigeonsMessagesPerPigeon'), value: stats.pigeons.activity.avgMessagesPerPigeon },
+                  ]}
+                />
+                <Text style={styles.subLabel}>{t('admin.messages')}</Text>
+                <StatRow label={t('admin.pigeon')} value={stats.messages.pigeon} />
+                <StatRow label={t('admin.stickersCount')} value={stats.messages.stickers} />
+              </Card>
 
-          {/* Messages */}
-          <Card icon="chatbubble-ellipses-outline" title={t('admin.messages')} style={styles.cardFull}>
-            <StatGrid
-              columns={fourColumns ? 4 : 2}
-              items={[
-                { label: t('admin.messagesTotal'), value: stats.messages.total },
-                { label: t('admin.human'), value: stats.messages.human },
-                { label: t('admin.pigeon'), value: stats.messages.pigeon },
-                { label: t('admin.stickersCount'), value: stats.messages.stickers },
-                { label: t('admin.replies'), value: stats.messages.replies },
-                { label: t('admin.edited'), value: stats.messages.edited },
-                { label: t('admin.ephemeral'), value: stats.messages.ephemeral },
-                { label: t('admin.removed'), value: stats.messages.removed },
-                { label: t('admin.last24h'), value: stats.messages.last24h },
-                { label: t('admin.last7d'), value: stats.messages.last7d },
-                { label: t('admin.last30d'), value: stats.messages.last30d },
-                { label: t('admin.avgLength'), value: stats.messages.avgLength },
-              ]}
-            />
-          </Card>
-
-          {/* ============================== ENGAGEMENT ============================== */}
-          <SectionHeader icon="shield-checkmark-outline" title={t('admin.sectionEngagement')} />
-
-          {/* Stickers */}
-          <Card icon="sparkles-outline" title={t('admin.stickers')} style={cardStyle}>
-            {stats.stickers.every((s) => s.count === 0) ? (
-              <Text style={styles.mutedSmall}>{t('admin.noStickers')}</Text>
-            ) : (
-              <BarList
-                items={stats.stickers
-                  .filter((item) => item.count > 0)
-                  .map((item) => ({
+              {/* Life stages */}
+              <Card icon="git-branch-outline" title={t('admin.pigeonsStages')} style={cardStyle}>
+                <BarList
+                  items={stats.pigeons.stages.map((item) => ({
                     key: item.key,
-                    label: t(`sticker.${item.key}`),
+                    label: t(`pigeon.stage.${item.key}`),
+                    count: item.count,
+                    color: STAGE_COLORS[item.key] ?? colors.primary,
+                    leading: (
+                      <View style={[styles.swatch, { backgroundColor: STAGE_COLORS[item.key] ?? colors.primary }]} />
+                    ),
+                  }))}
+                  emptyText={t('admin.pigeonsNoData')}
+                />
+              </Card>
+
+              {/* Personality */}
+              <Card icon="happy-outline" title={t('admin.pigeonsPersonalities')} style={cardStyle}>
+                <BarList
+                  items={stats.personalities.map((item) => ({
+                    key: item.key,
+                    label: t(`pigeon.personality.${item.key}`),
+                    count: item.count,
+                    color: colors.violet,
+                  }))}
+                  emptyText={t('admin.pigeonsNoData')}
+                />
+              </Card>
+
+              {/* Plumage */}
+              <Card icon="color-palette-outline" title={t('admin.pigeonsColors')} style={cardStyle}>
+                <BarList
+                  items={stats.pigeons.colors.map((item) => ({
+                    key: item.key,
+                    label: t(`pip.color.${item.key}`),
+                    count: item.count,
+                    color: PIGEON_COLOR_SWATCH[item.key] ?? colors.primary,
+                    leading: (
+                      <View
+                        style={[
+                          styles.swatch,
+                          { backgroundColor: PIGEON_COLOR_SWATCH[item.key] ?? colors.surface3 },
+                        ]}
+                      />
+                    ),
+                  }))}
+                  emptyText={t('admin.pigeonsNoData')}
+                />
+              </Card>
+
+              {/* Eyes */}
+              <Card icon="eye-outline" title={t('admin.pigeonsEyes')} style={cardStyle}>
+                <BarList
+                  items={stats.pigeons.eyes.map((item) => ({
+                    key: item.key,
+                    label: item.key === 'default' ? t('pigeon.styleEyesDefault') : t(`pip.eye.${item.key}`),
+                    count: item.count,
+                    color: item.key === 'default' ? colors.primary : PIGEON_EYE_SWATCH[item.key] ?? colors.primary,
+                    leading: (
+                      <View
+                        style={[
+                          styles.swatch,
+                          {
+                            backgroundColor:
+                              item.key === 'default' ? colors.surface3 : PIGEON_EYE_SWATCH[item.key] ?? colors.surface3,
+                          },
+                        ]}
+                      />
+                    ),
+                  }))}
+                  emptyText={t('admin.pigeonsNoData')}
+                />
+              </Card>
+
+              {/* Food */}
+              <Card icon="restaurant-outline" title={t('admin.pigeonsFoods')} style={cardStyle}>
+                <BarList
+                  items={stats.pigeons.foods.map((item) => ({
+                    key: item.key,
+                    label: t(`pip.food.${item.key}`),
                     count: item.count,
                     color: colors.beak,
+                    leading: <Text style={styles.barEmoji}>{FOOD_EMOJI[item.key] ?? '🍽️'}</Text>,
                   }))}
-              />
-            )}
-          </Card>
+                  emptyText={t('admin.pigeonsNoData')}
+                />
+              </Card>
 
-          {/* Interactions */}
-          <Card icon="heart-outline" title={t('admin.interactions')} style={cardStyle}>
-            <StatGrid
-              columns={2}
-              items={[
-                { label: t('admin.reactions'), value: stats.interactions.reactions },
-                { label: t('admin.pins'), value: stats.interactions.pins },
-                { label: t('admin.bookmarks'), value: stats.interactions.bookmarks },
-              ]}
-            />
-          </Card>
+              {/* Accessories */}
+              <Card icon="shirt-outline" title={t('admin.pigeonsAccessories')} style={cardStyle}>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.pigeonsCoverage'), value: `${stats.pigeons.accessories.coverageRate}%` },
+                    { label: t('admin.pigeonsAccessoriesAvg'), value: stats.pigeons.accessories.avgPerPigeon },
+                  ]}
+                />
+                <Text style={styles.subLabel}>{t('admin.pigeonsAccessoriesPopular')}</Text>
+                <BarList
+                  items={stats.pigeons.accessories.popular.map((item) => ({
+                    key: item.key,
+                    label: t(`pip.acc.${item.key}`),
+                    count: item.count,
+                    color: colors.violet,
+                  }))}
+                  emptyText={t('admin.pigeonsNoAccessories')}
+                />
+              </Card>
 
-          {/* Safety */}
-          <Card icon="shield-checkmark-outline" title={t('admin.safety')} style={styles.cardFull}>
-            <StatGrid
-              columns={fourColumns ? 5 : 2}
-              items={[
-                { label: t('admin.blocks'), value: stats.safety.blocks },
-                { label: t('admin.reportsTotal'), value: stats.safety.reportsTotal },
-                { label: t('admin.reportsOpen'), value: stats.safety.reportsOpen },
-                { label: t('admin.reportsReviewed'), value: stats.safety.reportsReviewed },
-                { label: t('admin.reportsDismissed'), value: stats.safety.reportsDismissed },
-              ]}
-            />
-            <Text style={styles.subLabel}>{t('admin.reportReasons')}</Text>
-            <BarList
-              items={stats.reportReasons.map((item) => ({
-                key: item.key,
-                label: t(`report.reason.${item.key}`),
-                count: item.count,
-                color: colors.red,
-              }))}
-            />
-          </Card>
+              {/* Pigeon names */}
+              <Card icon="sparkles-outline" title={t('admin.names')} style={styles.cardFull}>
+                {stats.pigeons.names.length === 0 ? (
+                  <Text style={styles.mutedSmall}>{t('admin.noNames')}</Text>
+                ) : (
+                  <>
+                    <Text style={styles.mutedSmall}>
+                      {t('admin.pigeonsNamesCount', { count: stats.pigeons.names.length })}
+                    </Text>
+                    <View style={styles.namesWrap}>
+                      {stats.pigeons.names.map((name) => (
+                        <View key={name} style={styles.nameChip}>
+                          <Text style={styles.nameChipText}>{name}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </>
+                )}
+              </Card>
+            </>
+          ) : null}
+
+          {tab === 'people' ? (
+            <>
+              {/* Users */}
+              <Card icon="people-outline" title={t('admin.users')} style={cardStyle}>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.usersTotal'), value: stats.users.total },
+                    { label: t('admin.new24h'), value: stats.users.new24h },
+                    { label: t('admin.new7d'), value: stats.users.new7d },
+                    { label: t('admin.new30d'), value: stats.users.new30d },
+                    { label: t('admin.active7d'), value: stats.activeUsers.d7 },
+                    { label: t('admin.active30d'), value: stats.activeUsers.d30 },
+                    { label: t('admin.receiptsOff'), value: stats.users.receiptsOff },
+                  ]}
+                />
+              </Card>
+
+              {/* Chats */}
+              <Card icon="chatbubbles-outline" title={t('admin.chats')} style={cardStyle}>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.chatsTotal'), value: stats.chats.total },
+                    { label: t('admin.accepted'), value: stats.chats.accepted },
+                    { label: t('admin.pending'), value: stats.chats.pending },
+                    { label: t('admin.declined'), value: stats.chats.declined },
+                    { label: t('admin.activeChats7d'), value: stats.chats.active7d },
+                    { label: t('admin.activeChats30d'), value: stats.chats.active30d },
+                    { label: t('admin.acceptanceRate'), value: `${stats.chats.acceptanceRate}%` },
+                    { label: t('admin.avgMessages'), value: stats.chats.avgMessages },
+                  ]}
+                />
+              </Card>
+
+              {/* Messages */}
+              <Card icon="chatbubble-ellipses-outline" title={t('admin.messages')} style={styles.cardFull}>
+                <StatGrid
+                  columns={fourColumns ? 4 : 2}
+                  items={[
+                    { label: t('admin.messagesTotal'), value: stats.messages.total },
+                    { label: t('admin.human'), value: stats.messages.human },
+                    { label: t('admin.pigeon'), value: stats.messages.pigeon },
+                    { label: t('admin.stickersCount'), value: stats.messages.stickers },
+                    { label: t('admin.replies'), value: stats.messages.replies },
+                    { label: t('admin.edited'), value: stats.messages.edited },
+                    { label: t('admin.ephemeral'), value: stats.messages.ephemeral },
+                    { label: t('admin.removed'), value: stats.messages.removed },
+                    { label: t('admin.last24h'), value: stats.messages.last24h },
+                    { label: t('admin.last7d'), value: stats.messages.last7d },
+                    { label: t('admin.last30d'), value: stats.messages.last30d },
+                    { label: t('admin.avgLength'), value: stats.messages.avgLength },
+                  ]}
+                />
+              </Card>
+            </>
+          ) : null}
+
+          {tab === 'safety' ? (
+            <>
+              {/* Stickers */}
+              <Card icon="sparkles-outline" title={t('admin.stickers')} style={cardStyle}>
+                {stats.stickers.every((s) => s.count === 0) ? (
+                  <Text style={styles.mutedSmall}>{t('admin.noStickers')}</Text>
+                ) : (
+                  <BarList
+                    items={stats.stickers
+                      .filter((item) => item.count > 0)
+                      .map((item) => ({
+                        key: item.key,
+                        label: t(`sticker.${item.key}`),
+                        count: item.count,
+                        color: colors.beak,
+                      }))}
+                  />
+                )}
+              </Card>
+
+              {/* Interactions */}
+              <Card icon="heart-outline" title={t('admin.interactions')} style={cardStyle}>
+                <StatGrid
+                  columns={2}
+                  items={[
+                    { label: t('admin.reactions'), value: stats.interactions.reactions },
+                    { label: t('admin.pins'), value: stats.interactions.pins },
+                    { label: t('admin.bookmarks'), value: stats.interactions.bookmarks },
+                  ]}
+                />
+              </Card>
+
+              {/* Safety */}
+              <Card icon="shield-checkmark-outline" title={t('admin.safety')} style={styles.cardFull}>
+                <StatGrid
+                  columns={fourColumns ? 5 : 2}
+                  items={[
+                    { label: t('admin.blocks'), value: stats.safety.blocks },
+                    { label: t('admin.reportsTotal'), value: stats.safety.reportsTotal },
+                    { label: t('admin.reportsOpen'), value: stats.safety.reportsOpen },
+                    { label: t('admin.reportsReviewed'), value: stats.safety.reportsReviewed },
+                    { label: t('admin.reportsDismissed'), value: stats.safety.reportsDismissed },
+                  ]}
+                />
+                <Text style={styles.subLabel}>{t('admin.reportReasons')}</Text>
+                <BarList
+                  items={stats.reportReasons.map((item) => ({
+                    key: item.key,
+                    label: t(`report.reason.${item.key}`),
+                    count: item.count,
+                    color: colors.red,
+                  }))}
+                />
+              </Card>
+            </>
+          ) : null}
         </ScrollView>
       )}
     </Screen>
@@ -832,6 +926,21 @@ const styles = StyleSheet.create({
   },
   anonymousBadgeText: { fontFamily: fonts.semibold, fontSize: 11, color: colors.greenStrong },
   inlineError: { width: '100%', fontFamily: fonts.medium, fontSize: 12.5, color: colors.red },
+  tabs: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
+  tab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.full,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  tabText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.text },
+  tabTextActive: { color: colors.white },
   heroRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   heroStat: {
     flexGrow: 1,

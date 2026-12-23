@@ -35,7 +35,7 @@ export function MessageBubble({
   const removed = Boolean(message.deletedAt);
 
   const nameFor = (userId: number | null): string => {
-    if (userId === null) return pigeonName ?? 'Pip';
+    if (userId === null) return pigeonName ?? t('avatar.pigeon');
     if (userId === myId) return t('common.you');
     return partner.username;
   };
@@ -107,7 +107,7 @@ export function MessageBubble({
         >
           <Pip animation="coo" size={44} style={pigeonStyle} />
           <View style={styles.pigeonBubble}>
-            <Text style={styles.pigeonName}>{pigeonName ?? 'Pip'}</Text>
+            <Text style={styles.pigeonName}>{pigeonName ?? t('avatar.pigeon')}</Text>
             <Text style={styles.pigeonText}>{message.content}</Text>
           </View>
         </Pressable>

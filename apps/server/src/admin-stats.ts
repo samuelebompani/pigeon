@@ -5,6 +5,7 @@ import {
   PIGEON_COLORS,
   PIGEON_EYE_COLORS,
   PIGEON_FOODS,
+  PIGEON_LIFE_STAGES,
   PIGEON_PERSONALITIES,
   REPORT_REASONS,
   type AdminStats,
@@ -37,7 +38,7 @@ function lastDays(count: number, nowMs: number): string[] {
 }
 
 export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
-  const [users, activeUsers, chats, activeChats, messages, pigeons] = await Promise.all([
+  const [users, activeUsers, chats, activeChats, messages, pigeons, registry] = await Promise.all([
     one<{ total: number; new_24h: number; new_7d: number; new_30d: number; receipts_off: number }>(
       `SELECT COUNT(*)::int AS total,
               COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS new_24h,
@@ -84,18 +85,15 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
          FROM messages`,
     ),
     one<{
-      total: number; active: number; pending: number; new_7d: number; new_30d: number;
-      avg_age_days: number; with_accessories: number; spoke_24h: number; spoke_7d: number;
-      never_spoke: number; without_pigeon: number;
+      active: number; pending: number; avg_age_days: number; spoke_24h: number; spoke_7d: number;
+      never_spoke: number; without_pigeon: number; dovecote_now: number; reserved_now: number;
     }>(
-      `SELECT COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE status = 'active')::int AS active,
+      `SELECT COUNT(*) FILTER (WHERE status = 'active')::int AS active,
               (SELECT COUNT(*)::int FROM pigeon_requests) AS pending,
-              COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_7d,
-              COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '30 days')::int AS new_30d,
+              (SELECT COUNT(*)::int FROM dovecote WHERE reserved_chat_id IS NULL) AS dovecote_now,
+              (SELECT COUNT(*)::int FROM dovecote WHERE reserved_chat_id IS NOT NULL) AS reserved_now,
               COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (NOW() - created_at)) / 86400)
                 FILTER (WHERE status = 'active')), 0)::int AS avg_age_days,
-              COUNT(*) FILTER (WHERE status = 'active' AND accessories IS NOT NULL AND accessories <> '')::int AS with_accessories,
               COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at >= NOW() - INTERVAL '24 hours')::int AS spoke_24h,
               COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at >= NOW() - INTERVAL '7 days')::int AS spoke_7d,
               COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at IS NULL)::int AS never_spoke,
@@ -104,12 +102,28 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
                 WHERE c.status = 'accepted' AND p.id IS NULL) AS without_pigeon
          FROM pigeons`,
     ),
+    one<{
+      total: number; adopted: number; dovecote: number; reserved: number; returned: number;
+      adoptions: number; with_accessories: number; new_7d: number; new_30d: number;
+    }>(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status = 'adopted')::int AS adopted,
+              COUNT(*) FILTER (WHERE status = 'dovecote')::int AS dovecote,
+              COUNT(*) FILTER (WHERE status = 'reserved')::int AS reserved,
+              COUNT(*) FILTER (WHERE status = 'dovecote' AND origin = 'returned')::int AS returned,
+              COALESCE(SUM(adoptions), 0)::int AS adoptions,
+              COUNT(*) FILTER (WHERE accessories IS NOT NULL AND accessories <> '')::int AS with_accessories,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS new_7d,
+              COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS new_30d
+         FROM pigeon_registry`,
+    ),
   ]);
 
   const [
     interactionRow,
     pigeonNames,
     personalityRows,
+    stageRows,
     stickerRows,
     reasonRows,
     hungerRows,
@@ -135,14 +149,17 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
               (SELECT COUNT(*)::int FROM reports WHERE status = 'dismissed') AS reports_dismissed`,
     ),
     query<{ name: string }>(
-      `SELECT DISTINCT name FROM pigeons
-        WHERE status = 'active' AND name IS NOT NULL AND name <> ''
+      `SELECT DISTINCT name FROM pigeon_registry
+        WHERE name IS NOT NULL AND name <> ''
         ORDER BY name ASC`,
     ),
     query<{ personality: string; count: number }>(
-      `SELECT personality, COUNT(*)::int AS count FROM pigeons
-        WHERE status = 'active' AND personality IS NOT NULL
+      `SELECT personality, COUNT(*)::int AS count FROM pigeon_registry
+        WHERE personality IS NOT NULL
         GROUP BY personality`,
+    ),
+    query<{ key: string; count: number }>(
+      `SELECT stage AS key, COUNT(*)::int AS count FROM pigeon_registry GROUP BY stage`,
     ),
     query<{ sticker: string; count: number }>(
       'SELECT sticker, COUNT(*)::int AS count FROM messages WHERE sticker IS NOT NULL GROUP BY sticker',
@@ -154,20 +171,20 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
       "SELECT hunger, hunger_updated_at FROM pigeons WHERE status = 'active'",
     ),
     query<{ key: string; count: number }>(
-      "SELECT color AS key, COUNT(*)::int AS count FROM pigeons WHERE status = 'active' GROUP BY color",
+      'SELECT color AS key, COUNT(*)::int AS count FROM pigeon_registry GROUP BY color',
     ),
     query<{ key: string; count: number }>(
       `SELECT COALESCE(NULLIF(eyes, ''), 'default') AS key, COUNT(*)::int AS count
-         FROM pigeons WHERE status = 'active' GROUP BY 1`,
+         FROM pigeon_registry GROUP BY 1`,
     ),
     query<{ key: string; count: number }>(
-      "SELECT food AS key, COUNT(*)::int AS count FROM pigeons WHERE status = 'active' GROUP BY food",
+      'SELECT food AS key, COUNT(*)::int AS count FROM pigeon_registry GROUP BY food',
     ),
     query<{ key: string; count: number }>(
       `SELECT acc AS key, COUNT(*)::int AS count
-         FROM pigeons,
+         FROM pigeon_registry,
               LATERAL unnest(string_to_array(COALESCE(accessories, ''), ',')) AS acc
-        WHERE status = 'active' AND acc <> ''
+        WHERE acc <> ''
         GROUP BY acc
         ORDER BY count DESC, acc ASC`,
     ),
@@ -188,8 +205,8 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
     ),
     query<{ day: string; count: number }>(
       `SELECT to_char(created_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS count
-         FROM pigeons
-        WHERE status = 'active' AND created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
+         FROM pigeon_registry
+        WHERE created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
         GROUP BY 1`,
     ),
   ]);
@@ -221,13 +238,15 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
   }
 
   const personalityMap = new Map(personalityRows.map((r) => [r.personality, num(r.count)]));
+  const stageMap = new Map(stageRows.map((r) => [r.key, num(r.count)]));
   const stickerMap = new Map(stickerRows.map((r) => [r.sticker, num(r.count)]));
   const reasonMap = new Map(reasonRows.map((r) => [r.reason, num(r.count)]));
   const colorMap = new Map(colorRows.map((r) => [r.key, num(r.count)]));
   const eyeMap = new Map(eyeRows.map((r) => [r.key, num(r.count)]));
   const foodMap = new Map(foodRows.map((r) => [r.key, num(r.count)]));
   const accessoryTotal = accessoryRows.reduce((sum, r) => sum + num(r.count), 0);
-  const withAccessories = num(pigeons?.with_accessories);
+  const withAccessories = num(registry?.with_accessories);
+  const totalTracked = num(registry?.total);
 
   const days = lastDays(14, nowMs);
   const messageByDay = new Map(messageTrendRows.map((r) => [r.day, r]));
@@ -269,15 +288,21 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
       avgLength: num(messages?.avg_length),
     },
     pigeons: {
-      total: num(pigeons?.total),
+      total: totalTracked,
       active: activePigeons,
+      adopted: activePigeons,
+      dovecote: num(pigeons?.dovecote_now),
+      reserved: num(pigeons?.reserved_now),
+      returned: num(registry?.returned),
+      adoptions: num(registry?.adoptions),
       pending: num(pigeons?.pending),
       adoptionRate: pct(activePigeons, acceptedChats),
-      new7d: num(pigeons?.new_7d),
-      new30d: num(pigeons?.new_30d),
+      new7d: num(registry?.new_7d),
+      new30d: num(registry?.new_30d),
       avgAgeDays: num(pigeons?.avg_age_days),
       withoutPigeon: num(pigeons?.without_pigeon),
       names: pigeonNames.map((r) => r.name),
+      stages: PIGEON_LIFE_STAGES.map((key) => ({ key, count: stageMap.get(key) ?? 0 })),
       hunger: {
         total: hungerRows.length,
         avgHunger: hungerRows.length > 0 ? Math.round(hungerSum / hungerRows.length) : 0,
@@ -297,8 +322,8 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
         .sort((a, b) => b.count - a.count),
       accessories: {
         withAccessories,
-        coverageRate: pct(withAccessories, activePigeons),
-        avgPerPigeon: activePigeons > 0 ? Math.round((accessoryTotal / activePigeons) * 10) / 10 : 0,
+        coverageRate: pct(withAccessories, totalTracked),
+        avgPerPigeon: totalTracked > 0 ? Math.round((accessoryTotal / totalTracked) * 10) / 10 : 0,
         popular: accessoryRows.map((r) => ({ key: r.key, count: num(r.count) })),
       },
       activity: {

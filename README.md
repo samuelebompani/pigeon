@@ -1,6 +1,6 @@
 # Pigeon — chat app for Android, iOS and Web
 
-A cross-platform rebuild of [pigeon-php](https://github.com/samuelebompani/pigeon-php): private 1:1 chats with a shared virtual pigeon (**Pip**) that two people adopt, feed and dress up together.
+A cross-platform rebuild of [pigeon-php](https://github.com/samuelebompani/pigeon-php): private 1:1 chats with a shared virtual pigeon that two people adopt, feed and dress up together.
 
 One TypeScript codebase for all three platforms:
 
@@ -23,7 +23,7 @@ One TypeScript codebase for all three platforms:
 | Realtime | `ws` WebSocket + REST catch-up | Instant chat, typing, receipts; stateless polling not needed |
 | API | Node 22, Hono, Zod, `pg` (plain SQL) | Tiny, fast, zero-ORM, easy to deploy anywhere |
 | Database | Postgres 16 | Relational data (chats, messages, reactions) with `ON CONFLICT`, CTEs, transactions |
-| Animations | Lottie (`lottie-react-native` native, `lottie-web` on web) + `pipStyle()` | 15 Pip animations recoloured/dressed at runtime — no duplicated asset variants |
+| Animations | Lottie (`lottie-react-native` native, `lottie-web` on web) + `pipStyle()` | 15 pigeon animations recoloured/dressed at runtime — no duplicated asset variants |
 | Push | Expo Push API (FCM/APNs) | Free, no server credentials needed for Firebase/APNs |
 
 ---
@@ -33,9 +33,9 @@ One TypeScript codebase for all three platforms:
 - **Accounts**: register, login, logout, refresh-token rotation (30 days), Argon2id password hashing (legacy scrypt upgrade), profile (username, avatar, language), password change, account deletion. **Account recovery**: optional recovery email at signup (or Profile → Security, password-confirmed) with a 6-digit code valid 10 minutes, single-use and attempt-limited (HMAC-SHA256 stored, SMTP configurable); plus 10 single-use high-entropy offline recovery codes shown once at signup as a backup. Password reset from the login screen consumes the code atomically, revokes every old session and logs the user in on the new device; endpoints are rate-limited and never reveal whether an account/email exists.
 - **Privacy & data**: versioned Terms/Privacy acceptance (re-asked when `LEGAL_VERSION` changes, with an in-app `/legal` notice), opt-in "last seen" (the timestamp is erased when disabled), active sessions list with per-device revoke (token and realtime socket invalidated immediately), full account export as JSON, and hourly retention cleanup of expired tokens and one-time codes.
 - **Chat requests (anti-spam)**: exact-username search, introduction message (1 per request), accept / decline / cancel, daily new-contact limits.
-- **1:1 real-time chat**: text messages, **Pip stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
-- **Pip the pigeon**: adoption request/accept/decline/cancel, random name & personality (5), hunger that grows over time (read-time formula, no background process needed), feeding, spontaneous coos with personality- and hunger-specific phrases and hourly/daily caps, **look customisation** (9 plumages, 9 eye colours, 8 foods, 18 accessories across 5 zones) shared live by the couple and applied to every animation.
-- **Nest screen**: big animated Pip, hunger bar, feed, "let Pip fly", full style editor with instant preview.
+- **1:1 real-time chat**: text messages, **pigeon stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
+- **The pigeon**: adoption request/accept/decline/cancel, random name & personality (5), hunger that grows over time (read-time formula, no background process needed), feeding, spontaneous coos with personality- and hunger-specific phrases and hourly/daily caps, **look customisation** (9 plumages, 9 eye colours, 8 foods, 18 accessories across 5 zones) shared live by the couple and applied to every animation.
+- **Nest screen**: big animated pigeon, hunger bar, feed, "let the pigeon fly", full style editor with instant preview.
 - **In-app notifications**: toast (and browser Notification on web) for messages in other chats; Expo push tokens registered on native.
 - **Multilingual**: Italian (default) and English, switchable everywhere and synced to the account.
 - **Design**: same palette as the original (slate, iridescent neck green, violet, coral beak, sky background); single column on phones, centred app shell on desktop web.
@@ -68,7 +68,7 @@ npm run dev:mobile      # then press: w = web, a = Android, i = iOS, or scan the
 
 > The API server has no `.env` file by default. Copy `apps/server/.env.example` to `apps/server/.env` if you want to change the port, database URL or JWT secret. Without `JWT_SECRET` in development it generates an ephemeral one (tokens reset on restart).
 
-Create two accounts (e.g. one in the browser, one in a private window or on your phone), search each other by exact username, send an introduction, accept, and adopt Pip from the chat.
+Create two accounts (e.g. one in the browser, one in a private window or on your phone), search each other by exact username, send an introduction, accept, and adopt a pigeon from the chat.
 
 ### Configuration
 
@@ -171,7 +171,7 @@ Client → server: `focus { chatId }` (which chat is on screen, used to suppress
 ### Pigeon logic (no cron required)
 
 - **Hunger** is derived on read: `min(100, hunger + floor((now − hunger_updated_at) / 40 min) × 5)`.
-- **Feeding** removes 40 points and makes Pip say "nom" (at most once every 2 minutes, capped at 12 pigeon messages/day).
+- **Feeding** removes 40 points and makes the pigeon say "nom" (at most once every 2 minutes, capped at 12 pigeon messages/day).
 - **Coos**: a 20 s server ticker checks active pigeons. Each has a deterministic gap per hunger band (60–80 min calm, 35–50 min hungry, 18–25 min desperate), capped at 2/hour and 6/day; feeding messages have a 5 min minimum gap and share the same hourly/daily caps. An atomic conditional `UPDATE … FOR UPDATE SKIP LOCKED` guarantees a single coo even with concurrent ticks.
 - **Expiry ticker** (10 s) flags disappearing messages and pushes `message:removed`; **hourly maintenance** deletes pigeon coos older than 30 days, expired rows, expired refresh tokens, and trims chats to 2000 messages (pigeon coos first).
 - **Style** is normalised server-side (unknown values fall back to defaults, max one accessory per zone). The app recolours Lottie JSON at runtime with `pipStyle()` from `@pigeon/shared` — the same function on native and web.
@@ -371,14 +371,14 @@ apps/mobile/
     (app)/(tabs)/home.tsx    dovecote: search, requests, conversations
     (app)/(tabs)/profile.tsx profile, prefs, bookmarks, password, delete
     (app)/chat/[id].tsx      chat: bubbles, stickers, actions, options
-    (app)/nest/[id].tsx      Pip's nest: hunger, feed, fly, style editor
+    (app)/nest/[id].tsx      Pigeon nest: hunger, feed, fly, style editor
   src/                       api client, auth, realtime, i18n IT/EN, toast,
                              components (Pip, MessageBubble, Composer, …)
-  assets/lottie/             15 Pip animations bundled in native binaries
+  assets/lottie/             15 pigeon animations bundled in native binaries
   public/lottie/             same files fetched lazily on web
 ```
 
 ## Credits
 
-- Pip animations, art direction and the original feature set: [samuelebompani/pigeon-php](https://github.com/samuelebompani/pigeon-php).
+- Pigeon animations, art direction and the original feature set: [samuelebompani/pigeon-php](https://github.com/samuelebompani/pigeon-php).
 - Fonts: Inter, Space Grotesk, Space Mono via `@expo-google-fonts` (SIL OFL).

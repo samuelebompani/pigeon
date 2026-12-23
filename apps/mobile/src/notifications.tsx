@@ -122,7 +122,7 @@ export function GlobalNotifier() {
 
     const preview = event.message.sticker ? t('home.lastSticker') : event.message.content;
     const sender = event.sender;
-    const title = sender?.name || (isPigeon ? 'Pip' : t('app.name'));
+    const title = sender?.name || (isPigeon ? t('avatar.pigeon') : t('app.name'));
     const avatarEmoji = sender?.avatarEmoji || 'pigeon';
     const avatarColor = sender?.avatarColor || 'amber';
     const openChat = () => router.push(`/chat/${event.chatId}` as never);

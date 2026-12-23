@@ -339,11 +339,17 @@ assert(
   'dovecote candidate is complete',
 );
 const activeName = pActive.pigeon.name;
+const registryCount = Number(runSql('SELECT COUNT(*) FROM pigeon_registry'));
+assert(registryCount >= dc.data.pigeons.length, 'every dovecote candidate is tracked in the registry');
+const candidateReg = runSql(`SELECT registry_id FROM dovecote WHERE id = ${candidate.id}`);
+const oldReg = runSql(`SELECT registry_id FROM pigeons WHERE chat_id = ${chatId}`);
+assert(candidateReg && oldReg, 'dovecote candidates and adopted pigeons have registry entries');
 const swapReq = await api('POST', `/api/chats/${chatId}/pigeon`, {
   token: a.accessToken,
   body: { action: 'request', poolId: candidate.id },
 });
 assert(swapReq.status === 200, 'swap requested');
+assert(runSql(`SELECT status FROM pigeon_registry WHERE id = ${candidateReg}`) === 'reserved', 'reserved candidate is tracked as reserved');
 const swapPending = await wsB.waitFor(
   (e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.status === 'active'
     && e.pigeon.pending && e.pigeon.pending.candidate.id === candidate.id,
@@ -353,6 +359,7 @@ const dcReserved = await api('GET', '/api/dovecote', { token: b.accessToken });
 assert(!dcReserved.data.pigeons.some((p) => p.id === candidate.id), 'reserved pigeon leaves the dovecote');
 const swapDecline = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'decline' } });
 assert(swapDecline.status === 200, 'swap declined');
+assert(runSql(`SELECT status FROM pigeon_registry WHERE id = ${candidateReg}`) === 'dovecote', 'declined candidate returns to dovecote status');
 const dcBack = await api('GET', '/api/dovecote', { token: b.accessToken });
 assert(dcBack.data.pigeons.some((p) => p.id === candidate.id), 'declined pigeon returns to the dovecote');
 const stillActive = await api('GET', `/api/chats/${chatId}`, { token: a.accessToken });
@@ -375,6 +382,10 @@ assert(
   dcAfter.data.pigeons.some((p) => p.name === activeName && p.origin === 'returned'),
   'old pigeon is back in the shared dovecote',
 );
+assert(runSql(`SELECT status || ':' || origin FROM pigeon_registry WHERE id = ${oldReg}`) === 'dovecote:returned', 'old pigeon keeps its registry entry as returned');
+assert(runSql(`SELECT status || ':' || chat_id FROM pigeon_registry WHERE id = ${candidateReg}`) === `adopted:${chatId}`, 'new pigeon is tracked as adopted');
+assert(runSql(`SELECT registry_id FROM pigeons WHERE chat_id = ${chatId}`) === candidateReg, 'live pigeon points at its registry entry');
+assert(Number(runSql(`SELECT adoptions FROM pigeon_registry WHERE id = ${oldReg}`)) >= 1 && Number(runSql(`SELECT adoptions FROM pigeon_registry WHERE id = ${candidateReg}`)) >= 1, 'adoption counts are tracked');
 
 // backdate last_spoke_at and old coos so the feed "nom" is allowed
 // (5 minute gap rule + hourly pigeon message cap)
@@ -423,6 +434,7 @@ const pStyled = await wsA.waitFor(
     && e.pigeon.style.accessories.includes('crown'),
 );
 assert(JSON.stringify(pStyled.pigeon.style.accessories) === JSON.stringify(['crown', 'shoes']) && pStyled.pigeon.style.food === 'pizza', 'style normalised');
+assert(runSql(`SELECT color || ':' || food || ':' || COALESCE(accessories, '') FROM pigeon_registry WHERE id = ${candidateReg}`) === 'rosa:pizza:crown,shoes', 'registry mirrors style changes');
 const styleBad = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'decline' } });
 assert(styleBad.status === 409 && styleBad.data.error.code === 'pigeon.conflict_no_pending', 'decline on active pigeon conflicts');
 

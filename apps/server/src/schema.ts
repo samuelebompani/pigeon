@@ -210,8 +210,75 @@ CREATE TABLE IF NOT EXISTS pigeon_requests (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Permanent registry of every pigeon ever created (including ones never adopted),
+-- with its current lifecycle status. Kept independent from the live tables so
+-- history survives adoption, swaps and chat deletion.
+CREATE TABLE IF NOT EXISTS pigeon_registry (
+  id          SERIAL PRIMARY KEY,
+  name        VARCHAR(30) NOT NULL,
+  personality VARCHAR(16) NOT NULL,
+  color       VARCHAR(16) NOT NULL DEFAULT 'grigio',
+  eyes        VARCHAR(16),
+  food        VARCHAR(16) NOT NULL DEFAULT 'panettone',
+  accessories VARCHAR(255),
+  stage       VARCHAR(16) NOT NULL DEFAULT 'adult',
+  origin      VARCHAR(16) NOT NULL DEFAULT 'wild',
+  status      VARCHAR(16) NOT NULL DEFAULT 'dovecote' CHECK (status IN ('dovecote', 'reserved', 'adopted')),
+  chat_id     INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  adoptions   INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  adopted_at  TIMESTAMPTZ,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS pigeon_registry_status_idx ON pigeon_registry (status);
+ALTER TABLE dovecote ADD COLUMN IF NOT EXISTS registry_id INTEGER REFERENCES pigeon_registry(id) ON DELETE SET NULL;
+ALTER TABLE pigeons ADD COLUMN IF NOT EXISTS registry_id INTEGER REFERENCES pigeon_registry(id) ON DELETE SET NULL;
+
 -- Pigeons have a fixed life stage (chick/young/adult/elder) and do not age over time.
 ALTER TABLE pigeons ADD COLUMN IF NOT EXISTS stage VARCHAR(16) NOT NULL DEFAULT 'adult';
+
+-- Backfill registry entries for pigeons/candidates created before tracking existed.
+DO $$
+DECLARE
+  r RECORD;
+  rid INTEGER;
+BEGIN
+  FOR r IN SELECT * FROM pigeons WHERE registry_id IS NULL AND status = 'active' LOOP
+    INSERT INTO pigeon_registry
+      (name, personality, color, eyes, food, accessories, stage, origin, status, chat_id, adoptions, created_at, adopted_at)
+    VALUES
+      (COALESCE(NULLIF(r.name, ''), 'Piccione'), COALESCE(NULLIF(r.personality, ''), 'chaotic'),
+       r.color, r.eyes, r.food, r.accessories, r.stage, 'wild', 'adopted', r.chat_id, 1, r.created_at, r.created_at)
+    RETURNING id INTO rid;
+    UPDATE pigeons SET registry_id = rid WHERE id = r.id;
+  END LOOP;
+  FOR r IN SELECT * FROM dovecote WHERE registry_id IS NULL LOOP
+    INSERT INTO pigeon_registry
+      (name, personality, color, eyes, food, accessories, stage, origin, status, chat_id, adoptions, created_at)
+    VALUES
+      (r.name, r.personality, r.color, r.eyes, r.food, r.accessories, r.stage, r.origin,
+       CASE WHEN r.reserved_chat_id IS NOT NULL THEN 'reserved' ELSE 'dovecote' END,
+       r.reserved_chat_id, 0, r.created_at)
+    RETURNING id INTO rid;
+    UPDATE dovecote SET registry_id = rid WHERE id = r.id;
+  END LOOP;
+END $$;
+
+-- If a pigeon leaves the live table (chat/account deletion), free its registry entry.
+CREATE OR REPLACE FUNCTION pigeon_registry_release_on_delete() RETURNS TRIGGER AS $$
+BEGIN
+  IF OLD.registry_id IS NOT NULL THEN
+    UPDATE pigeon_registry
+       SET status = 'dovecote', chat_id = NULL, origin = 'returned', updated_at = NOW()
+     WHERE id = OLD.registry_id AND status = 'adopted';
+  END IF;
+  RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS pigeon_registry_release ON pigeons;
+CREATE TRIGGER pigeon_registry_release
+  AFTER DELETE ON pigeons
+  FOR EACH ROW EXECUTE FUNCTION pigeon_registry_release_on_delete();
 
 -- Legacy column kept for older exports; not used to compute age anymore.
 ALTER TABLE pigeons ADD COLUMN IF NOT EXISTS hatched_at TIMESTAMPTZ;

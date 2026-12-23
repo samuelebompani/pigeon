@@ -17,7 +17,7 @@ import {
 async function resolveSender(chat: ChatRow, message: Message): Promise<MessageSender> {
   if (message.userId === null) {
     const pigeon = await one<{ name: string | null }>('SELECT name FROM pigeons WHERE chat_id = $1', [chat.id]);
-    return { name: pigeon?.name ?? 'Pip', isPigeon: true, avatarEmoji: 'pigeon', avatarColor: 'amber' };
+    return { name: pigeon?.name ?? 'Piccione', isPigeon: true, avatarEmoji: 'pigeon', avatarColor: 'amber' };
   }
   const user = await one<{ username: string; avatar_emoji: string; avatar_color: string }>(
     'SELECT username, avatar_emoji, avatar_color FROM users WHERE id = $1',

@@ -904,7 +904,7 @@ export default function ChatScreen() {
                             replying.userId === myId
                               ? t('common.you')
                               : replying.userId === null
-                                ? pigeon?.name ?? 'Pip'
+                                ? pigeon?.name ?? t('avatar.pigeon')
                                 : partner.username,
                         }),
                         text: replying.sticker ? t(`sticker.${replying.sticker}`) : replying.content,

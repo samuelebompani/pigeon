@@ -83,41 +83,43 @@ export function DovecoteSheet({
           const profile = behaviourProfile(candidate.personality, candidate.stage);
           return (
             <View key={candidate.id} style={styles.card}>
-              <View style={styles.pipWrap}>
-                <Pip
-                  animation={profile.idleAnimations[0] ?? 'idle'}
-                  size={92}
-                  style={candidate.style}
-                  speed={profile.animationSpeed}
-                />
-              </View>
-              <View style={styles.info}>
-                <View style={styles.nameRow}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {candidate.name}
+              <View style={styles.cardTop}>
+                <View style={styles.pipWrap}>
+                  <Pip
+                    animation={profile.idleAnimations[0] ?? 'idle'}
+                    size={84}
+                    style={candidate.style}
+                    speed={profile.animationSpeed}
+                  />
+                </View>
+                <View style={styles.info}>
+                  <View style={styles.nameRow}>
+                    <Text style={styles.name} numberOfLines={1}>
+                      {candidate.name}
+                    </Text>
+                    {candidate.origin === 'returned' ? (
+                      <Text style={styles.returned} numberOfLines={1}>
+                        {t('pigeon.dovecoteReturned')}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={styles.chips}>
+                    <View style={styles.chip}>
+                      <Text style={styles.chipText}>
+                        {t(`pigeon.personality.${candidate.personality}`)}
+                      </Text>
+                    </View>
+                    <View style={[styles.chip, styles.chipAge]}>
+                      <Text style={[styles.chipText, { color: colors.woodStrong }]}>
+                        {t(`pigeon.stage.${candidate.stage}`)}
+                      </Text>
+                    </View>
+                    <Text style={styles.food}>{FOOD_EMOJI[candidate.style.food] ?? '🍽️'}</Text>
+                  </View>
+                  <Text style={styles.desc}>
+                    {t(`pigeon.personalityDesc.${candidate.personality}`)}
                   </Text>
-                  {candidate.origin === 'returned' ? (
-                    <Text style={styles.returned} numberOfLines={1}>
-                      {t('pigeon.dovecoteReturned')}
-                    </Text>
-                  ) : null}
                 </View>
-                <View style={styles.chips}>
-                  <View style={styles.chip}>
-                    <Text style={styles.chipText}>
-                      {t(`pigeon.personality.${candidate.personality}`)}
-                    </Text>
-                  </View>
-                  <View style={[styles.chip, styles.chipAge]}>
-                    <Text style={[styles.chipText, { color: colors.woodStrong }]}>
-                      {t(`pigeon.stage.${candidate.stage}`)}
-                    </Text>
-                  </View>
-                  <Text style={styles.food}>{FOOD_EMOJI[candidate.style.food] ?? '🍽️'}</Text>
-                </View>
-                <Text style={styles.desc} numberOfLines={2}>
-                  {t(`pigeon.personalityDesc.${candidate.personality}`)}
-                </Text>
               </View>
               <Button
                 title={t('pigeon.dovecoteChoose')}
@@ -126,6 +128,7 @@ export function DovecoteSheet({
                 variant="soft"
                 loading={busy}
                 onPress={() => onPick(candidate.id)}
+                fullWidth
               />
             </View>
           );
@@ -143,23 +146,24 @@ const styles = StyleSheet.create({
   muted: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
   error: { fontFamily: fonts.regular, fontSize: 13, color: colors.red },
   card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    gap: 10,
     padding: 12,
     borderRadius: 24,
     backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
     ...shadow.sm,
   },
+  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   pipWrap: {
     backgroundColor: colors.primarySoft,
     borderRadius: 20,
-    width: 100,
-    height: 100,
+    width: 92,
+    height: 92,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  info: { flex: 1, minWidth: 0, gap: 3 },
+  info: { flex: 1, minWidth: 0, gap: 5 },
   nameRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
   name: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.textStrong, flexShrink: 1 },
   returned: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.wood, textTransform: 'uppercase' },
@@ -173,5 +177,5 @@ const styles = StyleSheet.create({
   chipAge: { backgroundColor: colors.woodSoft },
   chipText: { fontFamily: fonts.medium, fontSize: 11, color: colors.primaryDeep },
   food: { fontSize: 13 },
-  desc: { fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, color: colors.muted },
+  desc: { fontFamily: fonts.regular, fontSize: 12.5, lineHeight: 18, color: colors.text, marginTop: 2 },
 });

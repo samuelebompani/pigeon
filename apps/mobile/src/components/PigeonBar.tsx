@@ -143,7 +143,7 @@ export function PigeonBar({
                     username: partner.username,
                   })}
               {pending.replacesActive
-                ? ` ${t('pigeon.pendingSwapNote', { name: active?.name ?? 'Pip' })}`
+                ? ` ${t('pigeon.pendingSwapNote', { name: active?.name ?? t('avatar.pigeon') })}`
                 : ''}
             </Text>
           </View>
@@ -192,7 +192,7 @@ export function PigeonBar({
           <Pressable style={{ flex: 1, gap: 2 }} onPress={onOpenNest} accessibilityRole="button">
             <View style={styles.nameRow}>
               <Text style={styles.name} numberOfLines={1}>
-                {active.name ?? 'Pip'}
+                {active.name ?? t('avatar.pigeon')}
               </Text>
               <Text style={styles.band} numberOfLines={1}>
                 {t(`pigeon.personality.${active.personality ?? 'unknown'}`)}
@@ -203,11 +203,11 @@ export function PigeonBar({
           <View style={styles.actionsRow}>
             <Button
               title="🌽"
-              accessibilityLabel={t('pigeon.feed', { name: active.name ?? 'Pip' })}
+              accessibilityLabel={t('pigeon.feed', { name: active.name ?? t('avatar.pigeon') })}
               size="sm"
               variant="soft"
               loading={busy === 'feed'}
-              onPress={() => act('feed', t('pigeon.fed', { name: active.name ?? 'Pip' }))}
+              onPress={() => act('feed', t('pigeon.fed', { name: active.name ?? t('avatar.pigeon') }))}
             />
             <Pressable
               onPress={() => onFly?.()}

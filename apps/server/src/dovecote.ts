@@ -12,6 +12,7 @@ import {
 } from '@pigeon/shared';
 import { query, tx } from './db';
 import { dovecotePayload, type DovecoteRow, type PigeonRow } from './chat-service';
+import { insertRegistryPigeon, releaseRegistryPigeon } from './pigeon-registry';
 
 // Arbitrary but stable key: only one process fills the dovecote at a time.
 const DOVECOTE_LOCK = 918_273_645;
@@ -64,9 +65,14 @@ export async function ensureDovecote(): Promise<void> {
     while (missing > 0) {
       const candidate = randomCandidate(names);
       names.add(candidate.name);
+      const registryId = await insertRegistryPigeon(
+        client,
+        { ...candidate, origin: 'wild' },
+        { status: 'dovecote' },
+      );
       await client.query(
-        `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage, registry_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [
           candidate.name,
           candidate.personality,
@@ -75,6 +81,7 @@ export async function ensureDovecote(): Promise<void> {
           candidate.food,
           candidate.accessories,
           candidate.stage,
+          registryId,
         ],
       );
       missing -= 1;
@@ -93,9 +100,11 @@ export async function listDovecote(): Promise<DovecotePigeon[]> {
 
 /** Puts a pigeon leaving a chat back into the shared dovecote, keeping its life history. */
 export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: PigeonRow): Promise<void> {
+  // Keep the same registry entry so the pigeon's history follows it back to the pool.
+  const registryId = await releaseRegistryPigeon(client, pigeon);
   await client.query(
-    `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage, origin)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'returned')`,
+    `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage, origin, registry_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'returned', $8)`,
     [
       pigeon.name ?? randomPigeonName(),
       pigeon.personality ?? randomPigeonPersonality(),
@@ -104,6 +113,7 @@ export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: Pig
       pigeon.food,
       pigeon.accessories,
       pigeon.stage,
+      registryId,
     ],
   );
 }

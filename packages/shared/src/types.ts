@@ -261,8 +261,15 @@ export type AdminStats = {
     avgLength: number;
   };
   pigeons: {
+    /** Every pigeon ever registered in the shared dovecote (including unadopted ones). */
     total: number;
     active: number;
+    /** Current lifecycle state in the permanent registry. */
+    adopted: number;
+    dovecote: number;
+    reserved: number;
+    returned: number;
+    adoptions: number;
     pending: number;
     adoptionRate: number;
     new7d: number;
@@ -270,6 +277,7 @@ export type AdminStats = {
     avgAgeDays: number;
     withoutPigeon: number;
     names: string[];
+    stages: AdminCount[];
     hunger: {
       total: number;
       avgHunger: number;

@@ -45,6 +45,7 @@ export type PigeonRow = {
   hunger_updated_at: Date;
   last_spoke_at: Date | null;
   stage: string;
+  registry_id: number | null;
   created_at: Date;
 };
 
@@ -59,6 +60,7 @@ export type DovecoteRow = {
   accessories: string | null;
   stage: string;
   origin: 'wild' | 'returned';
+  registry_id: number | null;
   reserved_chat_id: number | null;
   reserved_at: Date | null;
   created_at: Date;
@@ -83,6 +85,7 @@ type PendingRow = {
   d_accessories: string | null;
   d_stage: string;
   d_origin: 'wild' | 'returned';
+  d_registry_id: number | null;
   d_reserved_chat_id: number | null;
   d_reserved_at: Date | null;
   d_created_at: Date;
@@ -94,7 +97,8 @@ const PENDING_SELECT = `
          d.id AS d_id, d.name AS d_name, d.personality AS d_personality,
          d.color AS d_color, d.eyes AS d_eyes, d.food AS d_food,
          d.accessories AS d_accessories, d.stage AS d_stage,
-         d.origin AS d_origin, d.reserved_chat_id AS d_reserved_chat_id,
+         d.origin AS d_origin, d.registry_id AS d_registry_id,
+         d.reserved_chat_id AS d_reserved_chat_id,
          d.reserved_at AS d_reserved_at, d.created_at AS d_created_at
     FROM pigeon_requests r
     JOIN dovecote d ON d.id = r.dovecote_id
@@ -114,6 +118,7 @@ function mapPendingRow(row: PendingRow): PigeonRequestWithCandidate {
       accessories: row.d_accessories,
       stage: row.d_stage,
       origin: row.d_origin,
+      registry_id: row.d_registry_id,
       reserved_chat_id: row.d_reserved_chat_id,
       reserved_at: row.d_reserved_at,
       created_at: row.d_created_at,
@@ -580,6 +585,7 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
           hunger_updated_at: row.p_hunger_updated_at ?? new Date(),
           last_spoke_at: null,
           stage: row.p_stage ?? 'adult',
+          registry_id: null,
           created_at: row.p_created_at ?? new Date(),
         };
     const pigeon: PigeonState | null = row.p_id === null && !pendingByChat.has(row.chat_id)
