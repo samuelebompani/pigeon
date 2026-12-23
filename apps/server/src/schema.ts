@@ -3,6 +3,7 @@ export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS users (
   id              SERIAL PRIMARY KEY,
   username        VARCHAR(20) NOT NULL,
+  email           VARCHAR(254),
   password_hash   TEXT NOT NULL,
   avatar_emoji    VARCHAR(16) NOT NULL DEFAULT 'pigeon',
   avatar_color    VARCHAR(16) NOT NULL DEFAULT 'amber',
@@ -26,6 +27,39 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
   expires_at   TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS refresh_tokens_user_idx ON refresh_tokens (user_id, expires_at);
+
+-- One-time recovery codes: only an HMAC of each normalized code is stored.
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  id         BIGSERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash  CHAR(64) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  used_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS recovery_codes_user_idx ON recovery_codes (user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS recovery_codes_user_hash_idx ON recovery_codes (user_id, code_hash);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(254);
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_idx ON users (LOWER(email)) WHERE email IS NOT NULL;
+
+-- Legal acceptance (Terms + Privacy) and opt-in presence.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version VARCHAR(16);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS show_last_seen BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+
+-- Short-lived email recovery codes (6 digits, HMAC-SHA256 stored).
+CREATE TABLE IF NOT EXISTS email_codes (
+  id         BIGSERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose    VARCHAR(16) NOT NULL DEFAULT 'recover' CHECK (purpose IN ('recover')),
+  code_hash  CHAR(64) NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at    TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS email_codes_user_idx ON email_codes (user_id, purpose, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS chats (
   id                  SERIAL PRIMARY KEY,
@@ -132,10 +166,13 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   token      VARCHAR(255) NOT NULL UNIQUE,
   platform   VARCHAR(16) NOT NULL DEFAULT 'unknown',
+  session_id BIGINT REFERENCES refresh_tokens(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS push_tokens_user_idx ON push_tokens (user_id);
+ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS session_id BIGINT REFERENCES refresh_tokens(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS push_tokens_session_idx ON push_tokens (session_id);
 
 -- One row per new-contact request: keeps the daily new-conversation quota
 -- accurate even after a pending request is cancelled and deleted.
@@ -145,6 +182,48 @@ CREATE TABLE IF NOT EXISTS contact_requests (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS contact_requests_user_idx ON contact_requests (user_id, created_at);
+
+-- Shared dovecote: a global pool of pigeons anyone can adopt from.
+CREATE TABLE IF NOT EXISTS dovecote (
+  id               SERIAL PRIMARY KEY,
+  name             VARCHAR(30) NOT NULL,
+  personality      VARCHAR(16) NOT NULL,
+  color            VARCHAR(16) NOT NULL DEFAULT 'grigio',
+  eyes             VARCHAR(16),
+  food             VARCHAR(16) NOT NULL DEFAULT 'panettone',
+  accessories      VARCHAR(255),
+  stage            VARCHAR(16) NOT NULL DEFAULT 'adult',
+  origin           VARCHAR(16) NOT NULL DEFAULT 'wild',
+  reserved_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  reserved_at      TIMESTAMPTZ,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dovecote_reserved_chat_idx
+  ON dovecote (reserved_chat_id) WHERE reserved_chat_id IS NOT NULL;
+ALTER TABLE dovecote ADD COLUMN IF NOT EXISTS stage VARCHAR(16) NOT NULL DEFAULT 'adult';
+
+-- One pending adoption (or swap) per chat, waiting for the partner's answer.
+CREATE TABLE IF NOT EXISTS pigeon_requests (
+  chat_id      INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+  dovecote_id  INTEGER NOT NULL REFERENCES dovecote(id) ON DELETE CASCADE,
+  requested_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Pigeons have a fixed life stage (chick/young/adult/elder) and do not age over time.
+ALTER TABLE pigeons ADD COLUMN IF NOT EXISTS stage VARCHAR(16) NOT NULL DEFAULT 'adult';
+
+-- Legacy column kept for older exports; not used to compute age anymore.
+ALTER TABLE pigeons ADD COLUMN IF NOT EXISTS hatched_at TIMESTAMPTZ;
+UPDATE pigeons
+   SET hatched_at = GREATEST(created_at, NOW() - INTERVAL '20 days')
+ WHERE hatched_at IS NULL;
+ALTER TABLE pigeons ALTER COLUMN hatched_at SET DEFAULT NOW();
+ALTER TABLE pigeons ALTER COLUMN hatched_at SET NOT NULL;
+
+-- Adoption requests used to live in pigeons.status = 'pending'; they are now
+-- in pigeon_requests, so any leftover pending row is just stale state.
+DELETE FROM pigeons WHERE status = 'pending';
 
 -- Profile pictures moved from emoji to illustrated avatar ids; migrate legacy rows.
 ALTER TABLE users ALTER COLUMN avatar_emoji SET DEFAULT 'pigeon';

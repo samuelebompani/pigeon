@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { personalityProfile, type PigeonState } from '@pigeon/shared';
+import { behaviourProfile, type PigeonState } from '@pigeon/shared';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
 import { Button } from './Button';
@@ -23,7 +23,7 @@ export function PersonalityReveal({
   const { t } = useI18n();
   const active = pigeon?.status === 'active' ? pigeon : null;
   const personality = active?.personality ?? 'chaotic';
-  const profile = personalityProfile(personality);
+  const profile = behaviourProfile(personality, active?.stage);
   const name = active?.name ?? 'Pip';
 
   return (
@@ -41,8 +41,15 @@ export function PersonalityReveal({
           <Text style={styles.title}>{t('pigeon.revealTitle', { name })}</Text>
           <Text style={styles.subtitle}>{t('pigeon.revealSubtitle')}</Text>
 
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>{t(`pigeon.personality.${personality}`)}</Text>
+          <View style={styles.chipRow}>
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{t(`pigeon.personality.${personality}`)}</Text>
+            </View>
+            <View style={[styles.chip, styles.chipAge]}>
+              <Text style={[styles.chipText, { color: colors.woodStrong }]}>
+                {t(`pigeon.stage.${active?.stage ?? 'adult'}`)}
+              </Text>
+            </View>
           </View>
           <Text style={styles.desc}>{t(`pigeon.personalityDesc.${personality}`)}</Text>
 
@@ -79,13 +86,14 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     maxWidth: 340,
   },
+  chipRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 2 },
   chip: {
     backgroundColor: colors.primarySoft,
     borderRadius: radius.full,
     paddingHorizontal: 12,
     paddingVertical: 4,
-    marginTop: 2,
   },
+  chipAge: { backgroundColor: colors.woodSoft },
   chipText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.primaryDeep },
   desc: {
     fontFamily: fonts.regular,

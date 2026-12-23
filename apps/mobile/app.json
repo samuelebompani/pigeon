@@ -34,7 +34,9 @@
       [
         "expo-notifications",
         {
-          "color": "#4a6b83"
+          "color": "#4a6b83",
+          "icon": "./assets/notification-icon.png",
+          "defaultChannel": "default"
         }
       ],
       "expo-status-bar",

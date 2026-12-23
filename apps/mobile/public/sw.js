@@ -12,3 +12,23 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', () => {
   // No respondWith(): the browser handles the request normally (network only).
 });
+
+// Tapping a system notification focuses the open app (and navigates to the chat)
+// or opens a new window straight on that chat.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const chatId = typeof data.chatId === 'number' ? data.chatId : null;
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const existing = all.find((client) => client.url.startsWith(self.location.origin)) || all[0];
+    if (existing) {
+      await existing.focus();
+      if (chatId !== null) existing.postMessage({ type: 'pigeon:open-chat', chatId });
+      return;
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(chatId !== null ? `/chat/${chatId}` : '/');
+    }
+  })());
+});

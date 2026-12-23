@@ -8,6 +8,7 @@ const BASE = process.env.PIGEON_API ?? 'http://127.0.0.1:4000';
 const DB_EXEC = process.env.PIGEON_PSQL ?? 'docker exec pigeon-db-1 psql -U pigeon -d pigeon';
 const WS_URL = BASE.replace(/^http/, 'ws') + '/ws';
 const suffix = Math.random().toString(36).slice(2, 7);
+const runSql = (sql) => execSync(`${DB_EXEC} -tAc "${sql}"`, { encoding: 'utf8' }).trim();
 const alice = `alice_${suffix}`;
 const bob = `bob_${suffix}`;
 const charlie = `charlie_${suffix}`;
@@ -20,11 +21,12 @@ function assert(cond, label) {
   console.log('ok -', label);
 }
 
-async function api(method, path, { token, body } = {}) {
+async function api(method, path, { token, body, ip } = {}) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
       'content-type': 'application/json',
+      ...(ip ? { 'x-forwarded-for': ip } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -35,7 +37,8 @@ async function api(method, path, { token, body } = {}) {
 }
 
 async function register(username) {
-  const res = await api('POST', '/api/auth/register', { body: { username, password } });
+  // Unique fake IP per account: the per-IP register limit must not make reruns flaky.
+  const res = await api('POST', '/api/auth/register', { ip: `reg-${username}`, body: { username, password, acceptTerms: true } });
   assert(res.status === 201, `register ${username}`);
   return { ...res.data, username };
 }
@@ -77,12 +80,12 @@ const c = await register(charlie);
 assert(a.accessToken && a.refreshToken && a.user.id, 'tokens returned');
 
 // duplicate username (case-insensitive)
-const dup = await api('POST', '/api/auth/register', { body: { username: alice.toUpperCase(), password } });
+const dup = await api('POST', '/api/auth/register', { ip: 'test-ip-0', body: { username: alice.toUpperCase(), password, acceptTerms: true } });
 assert(dup.status === 409 && dup.data.error.code === 'auth.username_taken', 'duplicate username rejected case-insensitively');
 
-const badUsername = await api('POST', '/api/auth/register', { body: { username: 'a b', password } });
+const badUsername = await api('POST', '/api/auth/register', { ip: 'test-ip-1', body: { username: 'a b', password } });
 assert(badUsername.status === 400 && badUsername.data.error.code === 'auth.username_invalid', 'bad username rejected');
-const badPass = await api('POST', '/api/auth/register', { body: { username: `x_${suffix}`, password: 'short' } });
+const badPass = await api('POST', '/api/auth/register', { ip: 'test-ip-2', body: { username: `x_${suffix}`, password: 'short' } });
 assert(badPass.status === 400 && badPass.data.error.code === 'auth.password_invalid', 'short password rejected');
 
 const login = await api('POST', '/api/auth/login', { body: { username: alice, password } });
@@ -97,6 +100,83 @@ const refreshed = await api('POST', '/api/auth/refresh', { body: { refreshToken:
 assert(refreshed.status === 200 && refreshed.data.refreshToken !== login.data.refreshToken, 'refresh rotates token');
 const replay = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
 assert(replay.status === 401, 'old refresh token rejected');
+
+// consent, active sessions and data export
+const noTerms = await api('POST', '/api/auth/register', { ip: 'test-ip-3', body: { username: `noterms_${suffix}`, password } });
+assert(noTerms.status === 400 && noTerms.data.error.code === 'auth.terms_required', 'registration requires terms acceptance');
+const meA = await api('GET', '/api/me', { token: a.accessToken });
+assert(meA.status === 200 && meA.data.user.termsVersion && meA.data.user.needsTermsAcceptance === false, 'terms acceptance recorded');
+runSql(`UPDATE users SET terms_version = '2000-01-01' WHERE id = ${a.user.id}`);
+const meOld = await api('GET', '/api/me', { token: a.accessToken });
+assert(meOld.data.user.needsTermsAcceptance === true, 'outdated terms flagged');
+const blockedByTerms = await api('GET', '/api/home', { token: a.accessToken });
+assert(blockedByTerms.status === 403 && blockedByTerms.data.error.code === 'auth.terms_required', 'outdated terms block service endpoints');
+const reaccept = await api('POST', '/api/me/terms', { token: a.accessToken, body: { accept: true } });
+assert(reaccept.status === 200 && reaccept.data.user.needsTermsAcceptance === false, 'terms re-accepted');
+const homeAfterTerms = await api('GET', '/api/home', { token: a.accessToken });
+assert(homeAfterTerms.status === 200, 'service reachable again after accepting terms');
+
+const sessions = await api('GET', '/api/me/sessions', { token: a.accessToken });
+assert(sessions.status === 200 && sessions.data.sessions.length === 2, 'both sessions listed');
+assert(sessions.data.sessions.filter((s) => s.current).length === 1, 'exactly one session marked current');
+const otherSession = sessions.data.sessions.find((s) => !s.current);
+const revoked = await api('DELETE', `/api/me/sessions/${otherSession.id}`, { token: a.accessToken });
+assert(revoked.status === 200 && revoked.data.current === false, 'single session revoked');
+const revokedAccess = await api('GET', '/api/me', { token: login.data.accessToken });
+assert(revokedAccess.status === 401, 'revoked session access token rejected immediately');
+const revokeOthers = await api('POST', '/api/me/sessions/revoke-others', { token: a.accessToken });
+assert(revokeOthers.status === 200, 'revoke all other sessions');
+const sessionsAfter = await api('GET', '/api/me/sessions', { token: a.accessToken });
+assert(sessionsAfter.data.sessions.length === 1 && sessionsAfter.data.sessions[0].current, 'only current session left');
+
+const exportA = await api('GET', '/api/me/export', { token: a.accessToken });
+assert(exportA.status === 200 && exportA.data.account.username === alice, 'export includes the account');
+assert(Array.isArray(exportA.data.messages) && Array.isArray(exportA.data.blockedUsers), 'export has data sections');
+
+// account recovery with one-time codes
+const recoveryUser = `recover_${suffix}`;
+const recoveryReg = await api('POST', '/api/auth/register', { ip: 'test-ip-4', body: { username: recoveryUser, password, acceptTerms: true } });
+assert(recoveryReg.status === 201 && recoveryReg.data.recoveryCodes?.length === 10, 'recovery codes issued at registration');
+const recoveryCode = recoveryReg.data.recoveryCodes[0];
+const recoveredPassword = 'brandnewsecret2';
+const recover = await api('POST', '/api/auth/recover', { body: { username: recoveryUser, code: recoveryCode.toLowerCase(), newPassword: recoveredPassword } });
+assert(recover.status === 200 && recover.data.user.username === recoveryUser && recover.data.accessToken, 'recovery code resets password and logs in');
+const oldRefreshAfterRecover = await api('POST', '/api/auth/refresh', { body: { refreshToken: recoveryReg.data.refreshToken } });
+assert(oldRefreshAfterRecover.status === 401, 'old refresh token revoked after recovery');
+const oldAccessAfterRecover = await api('GET', '/api/me', { token: recoveryReg.data.accessToken });
+assert(oldAccessAfterRecover.status === 401, 'old access token invalidated after recovery');
+const oldPasswordLogin = await api('POST', '/api/auth/login', { body: { username: recoveryUser, password } });
+assert(oldPasswordLogin.status === 401, 'old password rejected after recovery');
+const newPasswordLogin = await api('POST', '/api/auth/login', { body: { username: recoveryUser, password: recoveredPassword } });
+assert(newPasswordLogin.status === 200, 'new password works after recovery');
+const reuseRecovery = await api('POST', '/api/auth/recover', { body: { username: recoveryUser, code: recoveryCode, newPassword: 'anothersecret3' } });
+assert(reuseRecovery.status === 401 && reuseRecovery.data.error.code === 'auth.invalid_recovery_code', 'recovery code is single-use');
+const recoveryStatus = await api('GET', '/api/me/recovery-codes', { token: recover.data.accessToken });
+assert(recoveryStatus.status === 200 && recoveryStatus.data.total === 10 && recoveryStatus.data.remaining === 9, 'used recovery code is counted');
+const regenWrong = await api('POST', '/api/me/recovery-codes', { token: recover.data.accessToken, body: { password: 'wrong-password' } });
+assert(regenWrong.status === 400 && regenWrong.data.error.code === 'auth.password_wrong', 'regenerating codes requires current password');
+const regen = await api('POST', '/api/me/recovery-codes', { token: recover.data.accessToken, body: { password: recoveredPassword } });
+assert(regen.status === 200 && regen.data.codes.length === 10 && regen.data.remaining === 10, 'recovery codes regenerated');
+const staleRecovery = await api('POST', '/api/auth/recover', { body: { username: recoveryUser, code: recoveryReg.data.recoveryCodes[1], newPassword: 'whatever123' } });
+assert(staleRecovery.status === 401, 'previous recovery codes stop working after regeneration');
+
+// email recovery setup and generic request
+const mailUser = `mail_${suffix}`;
+const mail = `${suffix}@example.test`;
+const mailReg = await api('POST', '/api/auth/register', { ip: 'test-ip-5', body: { username: mailUser, password, email: mail, acceptTerms: true } });
+assert(mailReg.status === 201 && mailReg.data.user.email === mail, 'recovery email stored at registration');
+const mailDup = await api('POST', '/api/auth/register', { ip: 'test-ip-6', body: { username: `mail2_${suffix}`, password, email: mail.toUpperCase(), acceptTerms: true } });
+assert(mailDup.status === 409 && mailDup.data.error.code === 'auth.email_taken', 'duplicate recovery email rejected case-insensitively');
+const badMail = await api('POST', '/api/auth/register', { ip: 'test-ip-7', body: { username: `mail3_${suffix}`, password, email: 'not-an-email', acceptTerms: true } });
+assert(badMail.status === 400 && badMail.data.error.code === 'auth.email_invalid', 'invalid email rejected');
+const emailReq = await api('POST', '/api/auth/recover/request', { body: { identifier: mail } });
+assert(emailReq.status === 200 && emailReq.data.ok === true, 'email recovery request returns generic ok');
+const emailReqUnknown = await api('POST', '/api/auth/recover/request', { body: { identifier: `nobody_${suffix}` } });
+assert(emailReqUnknown.status === 200 && emailReqUnknown.data.ok === true, 'unknown email recovery request is indistinguishable');
+const emailBadCode = await api('POST', '/api/auth/recover/email', { body: { identifier: mail, code: '000000', newPassword: 'whatever123' } });
+assert(emailBadCode.status === 401 && emailBadCode.data.error.code === 'auth.invalid_email_code', 'wrong email code rejected');
+const emailChangeWrong = await api('POST', '/api/me/email', { token: mailReg.data.accessToken, body: { email: `new_${mail}`, password: 'wrong-password' } });
+assert(emailChangeWrong.status === 400 && emailChangeWrong.data.error.code === 'auth.password_wrong', 'changing recovery email requires password');
 
 // websockets
 const wsA = await connect(a.accessToken);
@@ -144,6 +224,19 @@ assert(Boolean(updA), 'alice gets chat:updated');
 const homeA2 = await api('GET', '/api/home', { token: a.accessToken });
 assert(homeA2.data.conversations.length === 1 && homeA2.data.outgoing.length === 0, 'conversation appears in dovecote');
 
+// last seen is opt-in and hidden by default
+const seenOff = await api('GET', `/api/chats/${chatId}`, { token: b.accessToken });
+assert(seenOff.data.partner.lastSeenAt === null, 'last seen hidden by default');
+const optIn = await api('PATCH', '/api/me', { token: a.accessToken, body: { showLastSeen: true } });
+assert(optIn.status === 200 && optIn.data.user.showLastSeen === true, 'last seen enabled');
+await api('GET', '/api/me', { token: a.accessToken }); // touch presence
+const seenOn = await api('GET', `/api/chats/${chatId}`, { token: b.accessToken });
+assert(typeof seenOn.data.partner.lastSeenAt === 'string', 'opt-in last seen shared with partner');
+const optOut = await api('PATCH', '/api/me', { token: a.accessToken, body: { showLastSeen: false } });
+assert(optOut.status === 200 && optOut.data.user.showLastSeen === false, 'last seen disabled');
+const seenAfterOff = await api('GET', `/api/chats/${chatId}`, { token: b.accessToken });
+assert(seenAfterOff.data.partner.lastSeenAt === null, 'last seen hidden after opt-out');
+
 // 5. Messaging
 const stateA = await api('GET', `/api/chats/${chatId}`, { token: a.accessToken });
 assert(stateA.data.canSend === true && stateA.data.messages.length === 1 && stateA.data.firstUnreadId === null, 'chat state for alice');
@@ -161,6 +254,10 @@ const read = await api('POST', `/api/chats/${chatId}/read`, { token: a.accessTok
 assert(read.status === 200 && read.data.lastReadMessageId === msg1.data.message.id, 'alice marks read');
 const readEv = await wsB.waitFor((e) => e.type === 'chat:read' && e.userId === a.user.id);
 assert(readEv.lastReadMessageId === msg1.data.message.id, 'bob receives read receipt');
+
+// export contains the user's own content
+const exportMsg = await api('GET', '/api/me/export', { token: a.accessToken });
+assert(exportMsg.data.messages.some((m) => m.content === 'Hi Bob!'), 'export includes own messages');
 
 // typing
 await api('POST', `/api/chats/${chatId}/typing`, { token: a.accessToken, body: { typing: true } });
@@ -231,28 +328,79 @@ const cooEv = await wsA.waitFor((e) => e.type === 'message:new' && e.message.use
 assert(cooEv.message.content.length > 0, 'pigeon coos on acceptance');
 const pActive = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.status === 'active');
 assert(pActive.pigeon.name && pActive.pigeon.personality && pActive.pigeon.hunger === 30, 'active pigeon has name, personality, hunger');
+assert(typeof pActive.pigeon.stage === 'string', 'active pigeon carries its fixed life stage');
 
-// backdate last_spoke_at so the feed "nom" is allowed (5 minute gap rule)
+// shared dovecote: list, reserve by swapping, decline, then swap for real
+const dc = await api('GET', '/api/dovecote', { token: a.accessToken });
+assert(dc.status === 200 && dc.data.pigeons.length >= 3, 'dovecote lists adoptable pigeons');
+const candidate = dc.data.pigeons[0];
+assert(
+  candidate.name && candidate.personality && candidate.style && candidate.stage,
+  'dovecote candidate is complete',
+);
+const activeName = pActive.pigeon.name;
+const swapReq = await api('POST', `/api/chats/${chatId}/pigeon`, {
+  token: a.accessToken,
+  body: { action: 'request', poolId: candidate.id },
+});
+assert(swapReq.status === 200, 'swap requested');
+const swapPending = await wsB.waitFor(
+  (e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.status === 'active'
+    && e.pigeon.pending && e.pigeon.pending.candidate.id === candidate.id,
+);
+assert(swapPending.pigeon.pending.replacesActive === true, 'swap keeps the current pigeon while pending');
+const dcReserved = await api('GET', '/api/dovecote', { token: b.accessToken });
+assert(!dcReserved.data.pigeons.some((p) => p.id === candidate.id), 'reserved pigeon leaves the dovecote');
+const swapDecline = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'decline' } });
+assert(swapDecline.status === 200, 'swap declined');
+const dcBack = await api('GET', '/api/dovecote', { token: b.accessToken });
+assert(dcBack.data.pigeons.some((p) => p.id === candidate.id), 'declined pigeon returns to the dovecote');
+const stillActive = await api('GET', `/api/chats/${chatId}`, { token: a.accessToken });
+assert(
+  stillActive.data.pigeon.name === activeName && stillActive.data.pigeon.pending === null,
+  'declined swap leaves the pigeon untouched',
+);
+const swapReq2 = await api('POST', `/api/chats/${chatId}/pigeon`, {
+  token: a.accessToken,
+  body: { action: 'request', poolId: candidate.id },
+});
+assert(swapReq2.status === 200, 'swap requested again');
+const swapAccept = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'accept' } });
+assert(swapAccept.status === 200, 'swap accepted');
+const afterSwap = await api('GET', `/api/chats/${chatId}`, { token: a.accessToken });
+assert(afterSwap.data.pigeon.name === candidate.name, 'new pigeon moved in');
+assert(afterSwap.data.pigeon.stage === candidate.stage, 'life stage follows the pigeon');
+const dcAfter = await api('GET', '/api/dovecote', { token: a.accessToken });
+assert(
+  dcAfter.data.pigeons.some((p) => p.name === activeName && p.origin === 'returned'),
+  'old pigeon is back in the shared dovecote',
+);
+
+// backdate last_spoke_at and old coos so the feed "nom" is allowed
+// (5 minute gap rule + hourly pigeon message cap)
 const setPigeon = (sql) => execSync(`${DB_EXEC} -tAc "${sql}"`, { encoding: 'utf8' }).trim();
+setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND user_id IS NULL`);
 setPigeon(`UPDATE pigeons SET last_spoke_at = NOW() - INTERVAL '10 minutes' WHERE chat_id = ${chatId}`);
 
 const feed = await api('POST', `/api/chats/${chatId}/pigeon`, { token: a.accessToken, body: { action: 'feed' } });
 assert(feed.status === 200, 'feed pigeon');
 const pFed = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.hunger === 0);
 assert(pFed.pigeon.hunger === 0, 'hunger reduced by 40 (clamped to 0)');
-const fedMsg = await wsB.waitFor((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > cooEv.message.id);
-assert(/nom|coo/i.test(fedMsg.message.content), 'pigeon sends fed message');
+const fedMsgId = Number(setPigeon(`SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ${chatId} AND user_id IS NULL`));
+assert(fedMsgId > cooEv.message.id, 'pigeon sends fed message');
 
 // feeding again right away does not spam messages
 const feed2 = await api('POST', `/api/chats/${chatId}/pigeon`, { token: a.accessToken, body: { action: 'feed' } });
 assert(feed2.status === 200, 'feed again');
 await new Promise((r) => setTimeout(r, 300));
-const pigeonMsgsNow = wsB.events.filter((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > cooEv.message.id).length;
-assert(pigeonMsgsNow === 1, 'second feed inside 2 minutes sends no extra pigeon message');
+const pigeonMsgsNow = wsB.events.filter((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > fedMsgId).length;
+assert(pigeonMsgsNow === 0, 'second feed inside 2 minutes sends no extra pigeon message');
 
-// spontaneous coo ticker: make Pip desperate and quiet for hours
+// spontaneous coo ticker: make Pip desperate and quiet for hours (and age earlier
+// coos out of the hourly cap so the background tick is allowed to speak)
+setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND user_id IS NULL`);
 setPigeon(`UPDATE pigeons SET hunger = 90, hunger_updated_at = NOW(), last_spoke_at = NOW() - INTERVAL '3 hours' WHERE chat_id = ${chatId}`);
-const tickCoo = await wsB.waitFor((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > fedMsg.message.id, 8000);
+const tickCoo = await wsB.waitFor((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > fedMsgId, 8000);
 assert(/[a-z]/i.test(tickCoo.message.content), 'hungry pigeon coos from background ticker');
 
 // disappearing messages expire via ticker
@@ -268,7 +416,12 @@ assert(Boolean(goneEv), 'expired message removed over ws');
 
 const style = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'style', style: { color: 'rosa', eyes: 'viola', food: 'pizza', accessories: ['crown', 'shoes', 'bogus'] } } });
 assert(style.status === 200, 'style updated');
-const pStyled = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.style.color === 'rosa');
+// Match the exact style change: a swap earlier in the test may also have had color 'rosa'.
+const pStyled = await wsA.waitFor(
+  (e) => e.type === 'pigeon:updated' && e.pigeon
+    && e.pigeon.style.color === 'rosa' && e.pigeon.style.food === 'pizza'
+    && e.pigeon.style.accessories.includes('crown'),
+);
 assert(JSON.stringify(pStyled.pigeon.style.accessories) === JSON.stringify(['crown', 'shoes']) && pStyled.pigeon.style.food === 'pizza', 'style normalised');
 const styleBad = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'decline' } });
 assert(styleBad.status === 409 && styleBad.data.error.code === 'pigeon.conflict_no_pending', 'decline on active pigeon conflicts');

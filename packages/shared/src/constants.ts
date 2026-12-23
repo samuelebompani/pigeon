@@ -1,6 +1,22 @@
 // Domain constants shared by the server and the app.
 
 export const USERNAME_PATTERN = /^[a-zA-Z0-9_]{3,20}$/;
+
+// Bump when Terms of Service / Privacy Policy change: clients re-ask acceptance.
+export const LEGAL_VERSION = '2026-12-22';
+
+export const EMAIL_MAX_CHARS = 254;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidEmail(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length <= EMAIL_MAX_CHARS && EMAIL_PATTERN.test(trimmed);
+}
+
+export function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
 export const PASSWORD_MIN_CHARS = 8;
 export const PASSWORD_MAX_BYTES = 72;
 export const MESSAGE_MAX_CHARS = 1000;
@@ -111,6 +127,15 @@ export const PIGEON_PERSONALITIES = [
   'grumpy', 'affectionate', 'chaotic', 'lazy', 'dramatic',
 ] as const;
 export type PigeonPersonality = (typeof PIGEON_PERSONALITIES)[number];
+
+// --- Life stage (fixed trait: pigeons do not age over time) ------------------
+export const PIGEON_LIFE_STAGES = ['baby', 'young', 'adult', 'elder'] as const;
+export type PigeonLifeStage = (typeof PIGEON_LIFE_STAGES)[number];
+
+/** How many adoptable pigeons the shared dovecote tries to keep available. */
+export const DOVECOTE_SIZE = 6;
+/** A pending adoption/swap older than this is dropped, returning the pigeon to the pool. */
+export const PIGEON_REQUEST_TTL_DAYS = 7;
 
 export const PIGEON_COLORS = [
   'grigio', 'bianco', 'nero', 'marrone', 'crema', 'rosa', 'azzurro', 'menta', 'lilla',

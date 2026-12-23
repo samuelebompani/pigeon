@@ -5,7 +5,7 @@ import { config } from './config';
 import { initDb, pool } from './db';
 import { api } from './routes';
 import { addConnection } from './realtime';
-import { findUserById, verifyAccessToken } from './auth';
+import { findUserById, sessionIsActive, verifyAccessToken } from './auth';
 import { runExpiryTick, runMaintenance, runPigeonSpeakTick } from './pigeon-service';
 
 async function main() {
@@ -36,7 +36,12 @@ async function main() {
           socket.destroy();
           return;
         }
-        wss.handleUpgrade(req, socket, head, (ws) => addConnection(ws, user.id));
+        if (payload.sid !== undefined && !(await sessionIsActive(user.id, payload.sid))) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => addConnection(ws, user.id, payload.sid ?? null));
       } catch {
         socket.destroy();
       }

@@ -12,9 +12,9 @@ import {
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  behaviourProfile,
   hungerBand,
   normalisePigeonStyle,
-  personalityProfile,
   PIGEON_ACCESSORY_ZONES,
   PIGEON_COLORS,
   PIGEON_EYE_COLORS,
@@ -31,6 +31,7 @@ import { Button } from '../../../src/components/Button';
 import { HungerBar } from '../../../src/components/HungerBar';
 import { Avatar } from '../../../src/components/Avatar';
 import { PersonalityReveal } from '../../../src/components/PersonalityReveal';
+import { DovecoteSheet } from '../../../src/components/DovecoteSheet';
 import { api } from '../../../src/api';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { useAuth } from '../../../src/auth';
@@ -68,6 +69,7 @@ export default function NestScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
   const [revealOpen, setRevealOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [idleIndex, setIdleIndex] = useState(0);
   const [roaming, setRoaming] = useState(false);
   const [facingLeft, setFacingLeft] = useState(false);
@@ -154,21 +156,21 @@ export default function NestScreen() {
 
   // Each personality eats its own way: a peck then munching, a dance then munching, sleep then munching...
   const playFeedSequence = useCallback(() => {
-    const sequence = personalityProfile(pigeon?.personality).feedAnimations;
+    const sequence = behaviourProfile(pigeon?.personality, pigeon?.stage).feedAnimations;
     if (animTimer.current) clearTimeout(animTimer.current);
     feedTimers.current.forEach(clearTimeout);
     feedTimers.current = [];
     setPreviewAnim(sequence[0] ?? 'eat');
     feedTimers.current.push(setTimeout(() => setPreviewAnim('eat'), 1300));
     feedTimers.current.push(setTimeout(() => setPreviewAnim(null), 1300 + 2600));
-  }, [pigeon?.personality]);
+  }, [pigeon?.personality, pigeon?.stage]);
 
   const pigeonAction = useCallback(
-    async (action: PigeonAction, successMessage?: string) => {
+    async (action: PigeonAction, successMessage?: string, extra?: Record<string, unknown>) => {
       if (busy) return;
       setBusy(action);
       try {
-        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action } });
+        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action, ...extra } });
         if (successMessage) showToast(successMessage, { tone: 'success' });
         if (action === 'feed' && pigeon?.name) playFeedSequence();
         // Refresh from the server so the UI updates even if a WebSocket event is missed.
@@ -181,6 +183,14 @@ export default function NestScreen() {
       }
     },
     [busy, chatId, errorText, load, pigeon?.name, playFeedSequence, showToast],
+  );
+
+  const pickFromDovecote = useCallback(
+    (poolId: number) => {
+      setPickerOpen(false);
+      void pigeonAction('request', t('pigeon.requested'), { poolId });
+    },
+    [pigeonAction, t],
   );
 
   const syncStyleQueue = useCallback(async () => {
@@ -232,7 +242,11 @@ export default function NestScreen() {
   );
 
   const personalityKey = pigeon?.personality ?? 'chaotic';
-  const profile = useMemo(() => personalityProfile(personalityKey), [personalityKey]);
+  const lifeStage = pigeon?.stage ?? 'adult';
+  const profile = useMemo(
+    () => behaviourProfile(personalityKey, lifeStage),
+    [personalityKey, lifeStage],
+  );
 
   useEffect(() => {
     setIdleIndex(0);
@@ -331,7 +345,7 @@ export default function NestScreen() {
   const band = pigeon ? hungerBand(pigeon.hunger) : 'content';
 
   return (
-    <Screen>
+    <Screen edges={['top', 'left', 'right', 'bottom']}>
       <View style={styles.header}>
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace(`/chat/${chatId}` as never))}
@@ -379,7 +393,7 @@ export default function NestScreen() {
             <Button
               title={t('pigeon.adopt')}
               loading={busy === 'request'}
-              onPress={() => pigeonAction('request', t('pigeon.requested'))}
+              onPress={() => setPickerOpen(true)}
             />
           </View>
         ) : pigeon.status === 'pending' ? (
@@ -389,12 +403,25 @@ export default function NestScreen() {
               size={170}
               style={pigeon.style}
             />
-            <Text style={styles.emptyTitle}>
+            <Text style={styles.emptyTitle}>{pigeon.name ?? 'Pip'}</Text>
+            <View style={styles.chipRow}>
+              <View style={styles.chip}>
+                <Text style={styles.chipText}>
+                  {t(`pigeon.personality.${pigeon.personality ?? 'unknown'}`)}
+                </Text>
+              </View>
+              <View style={[styles.chip, styles.chipHunger]}>
+                <Text style={[styles.chipText, { color: colors.woodStrong }]}>
+                  {t(`pigeon.stage.${pigeon.stage ?? 'adult'}`)}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.mutedText}>
               {pigeon.requestedByMe
                 ? t('pigeon.pendingWaiting', { username: partner.username })
                 : t('pigeon.pendingWants', { username: partner.username })}
             </Text>
-            <Text style={styles.mutedText}>
+            <Text style={styles.mutedSmall}>
               {pigeon.requestedByMe ? t('pigeon.pendingWaitingBody') : t('pigeon.pendingWantsBody')}
             </Text>
             {pigeon.requestedByMe ? (
@@ -442,6 +469,11 @@ export default function NestScreen() {
                 <View style={[styles.chip, styles.chipHunger]}>
                   <Text style={[styles.chipText, { color: colors.woodStrong }]}>
                     {t(`pigeon.hunger.${band}`)}
+                  </Text>
+                </View>
+                <View style={[styles.chip, styles.chipAge]}>
+                  <Text style={[styles.chipText, { color: colors.woodStrong }]}>
+                    {t(`pigeon.stage.${pigeon.stage ?? 'adult'}`)}
                   </Text>
                 </View>
               </View>
@@ -497,7 +529,68 @@ export default function NestScreen() {
                   }
                 />
               </View>
+              {pigeon.pending ? null : (
+                <Button
+                  title={t('pigeon.swap')}
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => setPickerOpen(true)}
+                />
+              )}
             </View>
+
+            {/* Pending swap: the old pigeon leaves only if the partner accepts. */}
+            {pigeon.pending ? (
+              <View style={styles.requestCard}>
+                <View style={styles.requestHead}>
+                  <Pip
+                    animation={pigeon.pending.requestedByMe ? 'sleep' : 'hop'}
+                    size={96}
+                    style={pigeon.pending.candidate.style}
+                  />
+                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                    <Text style={styles.requestName} numberOfLines={1}>
+                      {pigeon.pending.candidate.name}
+                    </Text>
+                    <Text style={styles.mutedSmall}>
+                      {t(`pigeon.personality.${pigeon.pending.candidate.personality}`)} ·{' '}
+                      {t(`pigeon.stage.${pigeon.pending.candidate.stage}`)}
+                    </Text>
+                    <Text style={styles.mutedSmall}>
+                      {pigeon.pending.requestedByMe
+                        ? t('pigeon.pendingWaiting', { username: partner.username })
+                        : t('pigeon.pendingSwapWants', { username: partner.username })}
+                    </Text>
+                    <Text style={styles.mutedSmall}>
+                      {t('pigeon.pendingSwapNote', { name })}
+                    </Text>
+                  </View>
+                </View>
+                {pigeon.pending.requestedByMe ? (
+                  <Button
+                    title={t('home.cancelRequest')}
+                    variant="secondary"
+                    loading={busy === 'cancel'}
+                    onPress={() => pigeonAction('cancel', t('chat.requestCancelled'))}
+                  />
+                ) : (
+                  <View style={styles.rowButtons}>
+                    <Button
+                      title={t('home.accept')}
+                      variant="success"
+                      loading={busy === 'accept'}
+                      onPress={() => pigeonAction('accept', t('pigeon.adopted'))}
+                    />
+                    <Button
+                      title={t('home.decline')}
+                      variant="danger"
+                      disabled={busy !== null}
+                      onPress={() => pigeonAction('decline', t('chat.requestDeclined'))}
+                    />
+                  </View>
+                )}
+              </View>
+            ) : null}
 
             {/* Style editor */}
             {style ? (
@@ -626,6 +719,13 @@ export default function NestScreen() {
       </ScrollView>
 
       <PersonalityReveal visible={revealOpen} pigeon={pigeon} onClose={() => setRevealOpen(false)} />
+      <DovecoteSheet
+        visible={pickerOpen}
+        mode={pigeon?.status === 'active' ? 'swap' : 'adopt'}
+        busy={busy === 'request'}
+        onClose={() => setPickerOpen(false)}
+        onPick={pickFromDovecote}
+      />
     </Screen>
   );
 }
@@ -674,6 +774,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   chipHunger: { backgroundColor: colors.woodSoft, borderColor: colors.woodSoft },
+  chipAge: { backgroundColor: colors.surface2, borderColor: colors.borderStrong },
   chipText: { fontFamily: fonts.medium, fontSize: 12, color: colors.primaryDeep },
   moodBox: {
     backgroundColor: colors.surface,
@@ -711,6 +812,16 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   traitChipText: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.text },
+  requestCard: {
+    backgroundColor: colors.neckSoft,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: '#c9e3dd',
+    padding: 14,
+    gap: 10,
+  },
+  requestHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  requestName: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.woodStrong },
   hungerBox: { width: '100%', gap: 5, marginTop: 4 },
   hungerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   hungerLabel: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },

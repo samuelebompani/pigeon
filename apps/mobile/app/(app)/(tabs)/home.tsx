@@ -514,7 +514,9 @@ function ConversationRow({
                 </View>
               </>
             ) : (
-              <Text style={styles.pigeonChipPending}>🥚 {t('home.statusPending')}</Text>
+              <Text style={styles.pigeonChipPending} numberOfLines={1}>
+                🥚 {pigeon.name ? `${pigeon.name} · ` : ''}{t('home.statusPending')}
+              </Text>
             )}
           </View>
         ) : null}

@@ -6,14 +6,14 @@ import {
   hungerBand,
   MESSAGES_PER_CHAT_MAX,
   normalisePigeonStyle,
+  PIGEON_REQUEST_TTL_DAYS,
   PIGEON_MSG_RETENTION_DAYS,
   PIGEON_MSGS_PER_DAY,
   PIGEON_MSGS_PER_HOUR,
   PIGEON_START_HUNGER,
   pickFedPhrase,
   pickSpeechPhrase,
-  randomPigeonName,
-  randomPigeonPersonality,
+  pigeonStage,
   speakGapSeconds,
 } from '@pigeon/shared';
 import { exec, query, tx } from './db';
@@ -23,8 +23,10 @@ import {
   getChatForUser,
   isBlockedBetween,
   type ChatRow,
+  type DovecoteRow,
   type PigeonRow,
 } from './chat-service';
+import { ensureDovecote, releasePigeonToDovecote } from './dovecote';
 import { emitMessageNew, emitMessageRemoved, emitPigeon, emitPinned } from './events';
 import { notifyNewMessage, pigeonSenderLabel } from './notifications';
 
@@ -69,14 +71,35 @@ async function pushPigeonMessage(chat: ChatRow, messageId: number, label: string
   await notifyNewMessage(chat, message, { senderLabel: label, excludeUserIds });
 }
 
-export async function requestPigeon(chatId: number, meId: number): Promise<void> {
+export async function requestPigeon(chatId: number, meId: number, poolId?: number): Promise<void> {
   const chat = await requirePigeonChat(chatId, meId);
+  await ensureDovecote();
   try {
-    await exec(
-      `INSERT INTO pigeons (chat_id, status, requested_by, hunger, hunger_updated_at)
-       VALUES ($1, 'pending', $2, $3, NOW())`,
-      [chat.id, meId, PIGEON_START_HUNGER],
-    );
+    await tx(async (client) => {
+      const existing = await client.query('SELECT 1 FROM pigeon_requests WHERE chat_id = $1', [chat.id]);
+      if ((existing.rowCount ?? 0) > 0) throw conflict('pigeon.conflict_exists');
+
+      // Lock the chosen candidate (or a random one) so two chats cannot reserve the same bird.
+      const candidateRes = poolId !== undefined
+        ? await client.query<DovecoteRow>(
+            'SELECT * FROM dovecote WHERE id = $1 AND reserved_chat_id IS NULL FOR UPDATE',
+            [poolId],
+          )
+        : await client.query<DovecoteRow>(
+            'SELECT * FROM dovecote WHERE reserved_chat_id IS NULL ORDER BY random() LIMIT 1 FOR UPDATE',
+          );
+      const candidate = candidateRes.rows[0];
+      if (!candidate) throw conflict('pigeon.conflict_no_candidate');
+
+      await client.query(
+        'UPDATE dovecote SET reserved_chat_id = $1, reserved_at = NOW() WHERE id = $2',
+        [chat.id, candidate.id],
+      );
+      await client.query(
+        'INSERT INTO pigeon_requests (chat_id, dovecote_id, requested_by) VALUES ($1, $2, $3)',
+        [chat.id, candidate.id, meId],
+      );
+    });
   } catch (err) {
     if ((err as { code?: string }).code === '23505') throw conflict('pigeon.conflict_exists');
     throw err;
@@ -86,36 +109,117 @@ export async function requestPigeon(chatId: number, meId: number): Promise<void>
 
 export async function acceptPigeon(chatId: number, meId: number): Promise<void> {
   const chat = await requirePigeonChat(chatId, meId);
-  const name = randomPigeonName();
-  const personality = randomPigeonPersonality();
-  const { messageId } = await tx(async (client) => {
-    const pigeon = await lockPigeon(client, chat.id);
-    if (!pigeon || pigeon.status !== 'pending') throw conflict('pigeon.conflict_no_request_accept');
-    if (pigeon.requested_by === meId) throw conflict('pigeon.conflict_own_request_accept');
-    await client.query(
-      `UPDATE pigeons
-          SET status = 'active', name = $1, personality = $2, hunger = $3,
-              hunger_updated_at = NOW(), last_spoke_at = NOW()
-        WHERE id = $4`,
-      [name, personality, PIGEON_START_HUNGER, pigeon.id],
+  const { messageId, name } = await tx(async (client) => {
+    const requestRes = await client.query<{ dovecote_id: number; requested_by: number }>(
+      'SELECT dovecote_id, requested_by FROM pigeon_requests WHERE chat_id = $1 FOR UPDATE',
+      [chat.id],
     );
-    const id = await insertPigeonMessage(client, chat.id, pickSpeechPhrase(personality, 'content'));
-    return { messageId: id };
+    const request = requestRes.rows[0];
+    if (!request) throw conflict('pigeon.conflict_no_request_accept');
+    if (request.requested_by === meId) throw conflict('pigeon.conflict_own_request_accept');
+
+    const pigeon = await lockPigeon(client, chat.id);
+    const candidateRes = await client.query<DovecoteRow>(
+      'SELECT * FROM dovecote WHERE id = $1 FOR UPDATE',
+      [request.dovecote_id],
+    );
+    const candidate = candidateRes.rows[0];
+    if (!candidate) throw conflict('pigeon.conflict_no_candidate');
+
+    if (pigeon && pigeon.status === 'active') {
+      // Swap: the old pigeon goes back to the shared pool, keeping its name, look and age.
+      await releasePigeonToDovecote(client, pigeon);
+      await client.query(
+        `UPDATE pigeons
+            SET requested_by = $1, name = $2, personality = $3, color = $4, eyes = $5,
+                food = $6, accessories = $7, stage = $8, hunger = $9,
+                hunger_updated_at = NOW(), last_spoke_at = NOW()
+          WHERE id = $10`,
+        [
+          request.requested_by,
+          candidate.name,
+          candidate.personality,
+          candidate.color,
+          candidate.eyes,
+          candidate.food,
+          candidate.accessories,
+          candidate.stage,
+          PIGEON_START_HUNGER,
+          pigeon.id,
+        ],
+      );
+    } else {
+      if (pigeon) await client.query('DELETE FROM pigeons WHERE id = $1', [pigeon.id]);
+      await client.query(
+        `INSERT INTO pigeons
+           (chat_id, status, requested_by, name, personality, color, eyes, food, accessories,
+            stage, hunger, hunger_updated_at, last_spoke_at)
+         VALUES ($1, 'active', $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
+        [
+          chat.id,
+          request.requested_by,
+          candidate.name,
+          candidate.personality,
+          candidate.color,
+          candidate.eyes,
+          candidate.food,
+          candidate.accessories,
+          candidate.stage,
+          PIGEON_START_HUNGER,
+        ],
+      );
+    }
+    await client.query('DELETE FROM dovecote WHERE id = $1', [candidate.id]);
+    await client.query('DELETE FROM pigeon_requests WHERE chat_id = $1', [chat.id]);
+
+    const id = await insertPigeonMessage(
+      client,
+      chat.id,
+      pickSpeechPhrase(candidate.personality, 'content'),
+    );
+    return { messageId: id, name: candidate.name };
   });
+  await ensureDovecote().catch((err) => console.warn('[dovecote] top-up failed:', (err as Error).message));
   await emitPigeon(chat);
   await emitMessageNew(chat, messageId);
   await pushPigeonMessage(chat, messageId, name, [meId]);
 }
 
+/** Releases a pending adoption/swap when a chat is blocked (or otherwise closed). */
+export async function releasePendingPigeon(chatId: number): Promise<boolean> {
+  return tx(async (client) => {
+    const requestRes = await client.query<{ dovecote_id: number }>(
+      'SELECT dovecote_id FROM pigeon_requests WHERE chat_id = $1 FOR UPDATE',
+      [chatId],
+    );
+    const request = requestRes.rows[0];
+    if (!request) return false;
+    await client.query(
+      'UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL WHERE id = $1',
+      [request.dovecote_id],
+    );
+    await client.query('DELETE FROM pigeon_requests WHERE chat_id = $1', [chatId]);
+    return true;
+  });
+}
+
 export async function cancelPigeon(chatId: number, meId: number, action: 'decline' | 'cancel'): Promise<void> {
   const chat = await requirePigeonChat(chatId, meId);
   await tx(async (client) => {
-    const pigeon = await lockPigeon(client, chat.id);
-    if (!pigeon || pigeon.status !== 'pending') throw conflict('pigeon.conflict_no_pending');
-    const mine = pigeon.requested_by === meId;
+    const requestRes = await client.query<{ dovecote_id: number; requested_by: number }>(
+      'SELECT dovecote_id, requested_by FROM pigeon_requests WHERE chat_id = $1 FOR UPDATE',
+      [chat.id],
+    );
+    const request = requestRes.rows[0];
+    if (!request) throw conflict('pigeon.conflict_no_pending');
+    const mine = request.requested_by === meId;
     if (action === 'cancel' && !mine) throw conflict('pigeon.conflict_cancel_only_own');
     if (action === 'decline' && mine) throw conflict('pigeon.conflict_decline_only_other');
-    await client.query('DELETE FROM pigeons WHERE id = $1', [pigeon.id]);
+    await client.query(
+      'UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL WHERE id = $1',
+      [request.dovecote_id],
+    );
+    await client.query('DELETE FROM pigeon_requests WHERE chat_id = $1', [chat.id]);
   });
   await emitPigeon(chat);
 }
@@ -177,7 +281,12 @@ export async function runPigeonSpeakTick(nowMs = Date.now()): Promise<void> {
       const hunger = currentHunger(pigeon.hunger, pigeon.hunger_updated_at, nowMs);
       const band = hungerBand(hunger);
       const gapSeconds = pigeon.last_spoke_at
-        ? speakGapSeconds(band, Math.floor(new Date(pigeon.last_spoke_at).getTime() / 1000), pigeon.personality)
+        ? speakGapSeconds(
+            band,
+            Math.floor(new Date(pigeon.last_spoke_at).getTime() / 1000),
+            pigeon.personality,
+            pigeonStage(pigeon.stage),
+          )
         : 0;
       if (pigeon.last_spoke_at) {
         const lastMs = new Date(pigeon.last_spoke_at).getTime();
@@ -245,11 +354,37 @@ export async function runExpiryTick(): Promise<void> {
 }
 
 /** Hourly housekeeping: old pigeon coos, old expired rows, 2000-message cap per chat. */
-export async function runMaintenance(): Promise<void> {
-  const cutoff = new Date(Date.now() - PIGEON_MSG_RETENTION_DAYS * 86400_000);
+export async function runMaintenance(nowMs = Date.now()): Promise<void> {
+  // Keep the shared dovecote stocked and drop reservations whose request vanished.
+  await ensureDovecote().catch((err) => console.warn('[dovecote] top-up failed:', (err as Error).message));
+  await exec(
+    `UPDATE dovecote d
+        SET reserved_chat_id = NULL, reserved_at = NULL
+      WHERE d.reserved_chat_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM pigeon_requests r WHERE r.chat_id = d.reserved_chat_id)`,
+  );
+  // Abandoned requests expire so the reserved pigeon can be adopted by someone else.
+  await exec(
+    `WITH stale AS (
+       DELETE FROM pigeon_requests
+        WHERE created_at < NOW() - make_interval(days => $1::int)
+        RETURNING dovecote_id
+     )
+     UPDATE dovecote SET reserved_chat_id = NULL, reserved_at = NULL
+      WHERE id IN (SELECT dovecote_id FROM stale)`,
+    [PIGEON_REQUEST_TTL_DAYS],
+  );
+
+  const cutoff = new Date(nowMs - PIGEON_MSG_RETENTION_DAYS * 86400_000);
   await exec('DELETE FROM messages WHERE user_id IS NULL AND created_at < $1', [cutoff]);
   await exec('DELETE FROM messages WHERE expired_at IS NOT NULL AND expired_at < $1', [cutoff]);
   await exec('DELETE FROM refresh_tokens WHERE expires_at < NOW()');
+
+  // Data minimisation: drop one-time codes once used or expired, and stale push tokens.
+  await exec("DELETE FROM recovery_codes WHERE created_at < NOW() - INTERVAL '365 days'");
+  await exec("DELETE FROM email_codes WHERE created_at < NOW() - INTERVAL '1 day'");
+  await exec("DELETE FROM push_tokens WHERE updated_at < NOW() - INTERVAL '365 days'");
+  await exec("DELETE FROM contact_requests WHERE created_at < NOW() - INTERVAL '365 days'");
 
   const chats = await query<{ chat_id: number; n: number }>(
     'SELECT chat_id, COUNT(*)::int AS n FROM messages GROUP BY chat_id HAVING COUNT(*) > $1',

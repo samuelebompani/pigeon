@@ -115,7 +115,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     };
 
     connect();
-    void syncPushRegistration();
+    // Ask for notification permission once after login, then keep the token bound to the session.
+    void syncPushRegistration({ promptIfNeeded: true });
     pingTimer = setInterval(() => {
       sendRealtime({ type: 'ping' });
     }, 25000);

@@ -30,7 +30,8 @@ One TypeScript codebase for all three platforms:
 
 ## Features (first build: working core + pigeon)
 
-- **Accounts**: register, login, logout, refresh-token rotation (30 days), scrypt password hashing, profile (username, avatar emoji + colour, language), password change, account deletion.
+- **Accounts**: register, login, logout, refresh-token rotation (30 days), Argon2id password hashing (legacy scrypt upgrade), profile (username, avatar, language), password change, account deletion. **Account recovery**: optional recovery email at signup (or Profile → Security, password-confirmed) with a 6-digit code valid 10 minutes, single-use and attempt-limited (HMAC-SHA256 stored, SMTP configurable); plus 10 single-use high-entropy offline recovery codes shown once at signup as a backup. Password reset from the login screen consumes the code atomically, revokes every old session and logs the user in on the new device; endpoints are rate-limited and never reveal whether an account/email exists.
+- **Privacy & data**: versioned Terms/Privacy acceptance (re-asked when `LEGAL_VERSION` changes, with an in-app `/legal` notice), opt-in "last seen" (the timestamp is erased when disabled), active sessions list with per-device revoke (token and realtime socket invalidated immediately), full account export as JSON, and hourly retention cleanup of expired tokens and one-time codes.
 - **Chat requests (anti-spam)**: exact-username search, introduction message (1 per request), accept / decline / cancel, daily new-contact limits.
 - **1:1 real-time chat**: text messages, **Pip stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
 - **Pip the pigeon**: adoption request/accept/decline/cancel, random name & personality (5), hunger that grows over time (read-time formula, no background process needed), feeding, spontaneous coos with personality- and hunger-specific phrases and hourly/daily caps, **look customisation** (9 plumages, 9 eye colours, 8 foods, 18 accessories across 5 zones) shared live by the couple and applied to every animation.
@@ -82,7 +83,8 @@ Create two accounts (e.g. one in the browser, one in a private window or on your
 | `REFRESH_TOKEN_TTL_DAYS` | server | `30` | refresh tokens rotate on every use |
 | `PIGEON_TICK_MS` | server | `20000` | how often hungry pigeons may coo |
 | `CORS_ORIGINS` | server | _(empty)_ | extra comma-separated web origins; localhost / Expo clients are always allowed |
-| `JWT_SECRET`, `CORS_ORIGINS` | root `.env` (docker compose) | — | passed to the `server` container |
+| `SMTP_HOST` · `SMTP_PORT` · `SMTP_SECURE` · `SMTP_USER` · `SMTP_PASS` · `SMTP_FROM` | server | host unset → code logged to server console | SMTP for 6-digit account-recovery emails |
+| `JWT_SECRET`, `CORS_ORIGINS`, `SMTP_*` | root `.env` (docker compose) | — | passed to the `server` container |
 
 ---
 
@@ -176,15 +178,19 @@ Client → server: `focus { chatId }` (which chat is on screen, used to suppress
 
 ### Push notifications
 
-1. Create an Expo project and link it to the app (needed for native push):
-   ```bash
-   cd apps/mobile
-   npx eas-cli init          # writes extra.eas.projectId (or add it to app.json manually)
-   npx eas-cli build --profile development   # remote push does not work in Expo Go
-   ```
-2. In the app: **Profile → Enable push notifications** asks for permission, obtains the Expo push token and registers it via `POST /api/push/token`.
-3. The server sends notifications through `https://exp.host/--/api/v2/push/send` for new messages and pigeon coos, respecting each user's notification preferences and skipping chats currently open in the foreground.
-4. **Web**: while the tab is open, messages from other chats show an in-app toast and a browser `Notification` if permission was granted in Profile. Background Web Push (VAPID + service worker) is not included yet.
+Native push goes through the Expo Push API, so it needs a free Firebase project for Android (and an Apple Developer account with an APNs key for iOS).
+
+1. **Expo project**: already linked (`extra.eas.projectId` in `app.json`).
+2. **Firebase / FCM V1 (Android)**:
+   - In the [Firebase Console](https://console.firebase.google.com) create a project and add an Android app with package `com.pigeon.app`.
+   - Download `google-services.json` into `apps/mobile/google-services.json` and point `expo.android.googleServicesFile` in `app.json` at `./google-services.json`.
+   - In Firebase → Project settings → Service accounts, generate a new private key JSON.
+   - Upload it to EAS for FCM V1: `eas credentials -p android` → `production` → `Google Service Account` → `Manage your Google Service Account Key for Push Notifications (FCM V1)` → upload the JSON. Never commit the service-account key.
+3. **iOS** (optional): an Apple Developer account is required to upload an APNs key in `eas credentials -p ios`; `expo-notifications` already adds the remote-notification entitlement.
+4. **Build**: native config changes (notification icon, channel, Firebase config) need a new EAS build: `npx eas-cli build -p android --profile preview`. JS-only updates can still go through EAS Update.
+5. **In the app**: after login the app asks for notification permission once, creates the high-importance Android channel `default`, gets the Expo push token and binds it to the session via `POST /api/push/token`. If permission was previously denied, **Profile → Enable push notifications** retries.
+6. **Delivery**: the server sends to `https://exp.host/--/api/v2/push/send` for new messages and pigeon coos, respecting the profile preferences and skipping chats open in the foreground. It uses `channelId: "default"`, high priority, sound, and removes tokens that Expo reports as `DeviceNotRegistered`. Logs ticket errors (for example missing FCM credentials) to the server console.
+7. **Web / PWA**: with the tab visible, messages from other chats appear as a WhatsApp-style in-app banner (avatar, sender, preview, tap to open, close button). With the tab hidden, a system notification is shown through the service worker if permission was enabled in Profile. Background Web Push with the tab fully closed (VAPID) is not included yet.
 
 Push delivery is best-effort: failures are logged and never block message delivery.
 
@@ -197,7 +203,12 @@ All routes are under `/api`, JSON in/out, `Authorization: Bearer <accessToken>` 
 | Method & path | Purpose |
 | --- | --- |
 | `POST /api/auth/register` · `/login` · `/refresh` · `/logout` | Session management (access + rotating refresh token) |
-| `GET/PATCH /api/me` · `POST /api/me/password` · `DELETE /api/me` | Profile, preferences, password, account deletion |
+| `POST /api/auth/recover` | Reset password and sign in with a one-time recovery code |
+| `POST /api/auth/recover/request` · `/recover/email` | Request a 6-digit email recovery code / reset password with it |
+| `GET/PATCH /api/me` · `POST /api/me/password` · `POST /api/me/email` · `DELETE /api/me` | Profile, preferences, password, recovery email, account deletion |
+| `POST /api/me/terms` · `GET /api/me/export` | Accept updated Terms/Privacy · download all account data as JSON |
+| `GET /api/me/sessions` · `DELETE /api/me/sessions/:id` · `POST /api/me/sessions/revoke-others` | List active devices · revoke one · sign out everywhere else |
+| `GET/POST /api/me/recovery-codes` | Recovery-code status / regenerate set (requires current password) |
 | `GET /api/me/bookmarks` | Saved messages |
 | `GET /api/users/:username` | Exact search with relationship state |
 | `GET /api/home` | Conversations, incoming/outgoing requests, unread counts |
@@ -226,7 +237,7 @@ Limits enforced server-side: 20 messages / 10 s, 120 / hour (60 for accounts < 2
 ```bash
 npm run typecheck                         # shared + server + mobile
 npm test                                  # shared domain tests + server unit tests (JWT, scrypt, limits)
-npm run test:e2e -w @pigeon/server        # 103 end-to-end checks: REST, WebSocket, pigeon ticker, expiry
+npm run test:e2e -w @pigeon/server        # 162 end-to-end checks: REST, WebSocket, pigeon ticker, expiry
 ```
 
 The e2e suite needs the dev database and API running (`docker compose up -d db`, `npm run dev:server`). It uses `docker exec pigeon-db-1 psql …` to backdate timestamps; override with `PIGEON_PSQL="psql <connection>"` and `PIGEON_API` if your setup differs. Run it with a short pigeon tick for fast results: `PIGEON_TICK_MS=2000 npm run dev:server`.
@@ -316,7 +327,7 @@ ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml 
 # restore: docker compose ... exec -T db psql -U pigeon pigeon < /root/pigeon-backup.sql
 ```
 
-- The server `.env` (`/opt/pigeon/.env`) holds `DOMAIN`, `JWT_SECRET`, `DB_PASSWORD`, optionally `PIGEON_TICK_MS`, `CORS_ORIGINS`. It is never overwritten by deploys; keep a copy somewhere safe.
+- The server `.env` (`/opt/pigeon/.env`) holds `DOMAIN`, `JWT_SECRET`, `DB_PASSWORD`, optionally `PIGEON_TICK_MS`, `CORS_ORIGINS` and `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` for recovery emails. It is never overwritten by deploys; keep a copy somewhere safe.
 - Native apps (Android/iOS) should be built with `EXPO_PUBLIC_API_URL=https://<DOMAIN>`.
 - Certificates live in the `pigeon_caddy_data` volume; Postgres data in `pigeon_pgdata`.
 - Without a domain, `<IP>.sslip.io` resolves to your IP and works with Let's Encrypt, so HTTPS (required for push) works from day one.

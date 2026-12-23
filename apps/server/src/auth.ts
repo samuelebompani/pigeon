@@ -2,9 +2,19 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { argon2id, argon2Verify } from 'hash-wasm';
 import { config } from './config';
-import { exec, one, toIsoRequired } from './db';
+import { exec, one, toIso, toIsoRequired, tx } from './db';
 import { unauthorized } from './errors';
-import { AVATAR_COLORS, AVATAR_IDS, LOCALES, normalizeAvatarId, type Locale, type Me } from '@pigeon/shared';
+import {
+  AVATAR_COLORS,
+  AVATAR_IDS,
+  LEGAL_VERSION,
+  LOCALES,
+  normalizeAvatarId,
+  normalizeEmail,
+  type Locale,
+  type Me,
+  type RecoveryCodesStatus,
+} from '@pigeon/shared';
 
 const scrypt = promisify(crypto.scrypt) as (
   password: crypto.BinaryLike,
@@ -70,6 +80,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
 export type AccessPayload = {
   sub: number;
   epoch: number;
+  /** Refresh-token row id of the session that issued this token. */
+  sid?: number;
   iat: number;
   exp: number;
 };
@@ -82,10 +94,11 @@ function sign(data: string): string {
   return crypto.createHmac('sha256', config.jwtSecret).update(data).digest('base64url');
 }
 
-export function signAccessToken(userId: number, epoch: number, now = Date.now()): string {
+export function signAccessToken(userId: number, epoch: number, sessionId: number | null = null, now = Date.now()): string {
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const iat = Math.floor(now / 1000);
-  const payload = b64url(JSON.stringify({ sub: userId, epoch, iat, exp: iat + config.accessTokenTtlSeconds }));
+  const claims = { sub: userId, epoch, ...(sessionId !== null ? { sid: sessionId } : {}), iat, exp: iat + config.accessTokenTtlSeconds };
+  const payload = b64url(JSON.stringify(claims));
   const signature = sign(`${header}.${payload}`);
   return `${header}.${payload}.${signature}`;
 }
@@ -101,6 +114,7 @@ export function verifyAccessToken(token: string, now = Date.now()): AccessPayloa
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as AccessPayload;
     if (typeof parsed.sub !== 'number' || typeof parsed.exp !== 'number') return null;
+    if (parsed.sid !== undefined && typeof parsed.sid !== 'number') return null;
     if (parsed.exp * 1000 <= now) return null;
     return parsed;
   } catch {
@@ -110,35 +124,245 @@ export function verifyAccessToken(token: string, now = Date.now()): AccessPayloa
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
-export async function issueRefreshToken(userId: number, userAgent: string): Promise<string> {
+export async function issueRefreshToken(userId: number, userAgent: string): Promise<{ token: string; sessionId: number }> {
   const token = crypto.randomBytes(48).toString('base64url');
   const expiresAt = new Date(Date.now() + config.refreshTokenTtlDays * 86400_000);
-  await exec(
-    'INSERT INTO refresh_tokens (user_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4)',
+  const row = await one<{ id: number }>(
+    'INSERT INTO refresh_tokens (user_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4) RETURNING id',
     [userId, sha256(token), userAgent.slice(0, 255), expiresAt],
   );
-  return token;
+  return { token, sessionId: (row as { id: number }).id };
 }
 
-export async function rotateRefreshToken(oldToken: string, userAgent: string): Promise<{ userId: number; refreshToken: string } | null> {
+export async function rotateRefreshToken(
+  oldToken: string,
+  userAgent: string,
+): Promise<{ userId: number; refreshToken: string; sessionId: number } | null> {
   const hash = sha256(oldToken);
-  const row = await one<{ id: number; user_id: number; expires_at: Date }>(
-    'SELECT id, user_id, expires_at FROM refresh_tokens WHERE token_hash = $1',
-    [hash],
+  // Rotate in place with a single conditional UPDATE: the session keeps a stable
+  // id (shown in "active sessions") and two concurrent refreshes cannot both win.
+  const refreshToken = crypto.randomBytes(48).toString('base64url');
+  const expiresAt = new Date(Date.now() + config.refreshTokenTtlDays * 86400_000);
+  const row = await one<{ id: number; user_id: number }>(
+    `UPDATE refresh_tokens
+        SET token_hash = $1, user_agent = $2, last_used_at = NOW(), expires_at = $3
+      WHERE token_hash = $4 AND expires_at > NOW()
+      RETURNING id, user_id`,
+    [sha256(refreshToken), userAgent.slice(0, 255), expiresAt, hash],
   );
   if (!row) return null;
-  await exec('DELETE FROM refresh_tokens WHERE id = $1', [row.id]);
-  if (new Date(row.expires_at).getTime() <= Date.now()) return null;
-  const refreshToken = await issueRefreshToken(row.user_id, userAgent);
-  return { userId: row.user_id, refreshToken };
+  return { userId: row.user_id, refreshToken, sessionId: row.id };
 }
 
-export async function revokeRefreshToken(token: string): Promise<void> {
-  await exec('DELETE FROM refresh_tokens WHERE token_hash = $1', [sha256(token)]);
+export async function revokeRefreshToken(token: string): Promise<{ userId: number; sessionId: number } | null> {
+  const row = await one<{ id: number; user_id: number }>(
+    'DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING id, user_id',
+    [sha256(token)],
+  );
+  return row ? { userId: row.user_id, sessionId: row.id } : null;
 }
 
 export async function revokeAllRefreshTokens(userId: number): Promise<void> {
   await exec('DELETE FROM refresh_tokens WHERE user_id = $1', [userId]);
+}
+
+// --- Recovery codes ---------------------------------------------------------
+// High-entropy one-time codes (10 codes, 12 base32 chars = 60 bits each).
+// Only HMAC-SHA256(userId, code) is stored, so a database leak cannot reveal
+// usable codes. The codes stay valid across username changes.
+
+export const RECOVERY_CODE_COUNT = 10;
+export const RECOVERY_CODE_LENGTH = 12;
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function normalizeRecoveryCode(input: string): string {
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export function formatRecoveryCode(raw: string): string {
+  const code = normalizeRecoveryCode(raw);
+  return code.match(/.{1,4}/g)?.join('-') ?? code;
+}
+
+export function hashRecoveryCode(userId: number, code: string): string {
+  return crypto
+    .createHmac('sha256', config.jwtSecret)
+    .update(`pigeon-recovery-v1:${userId}:${normalizeRecoveryCode(code)}`)
+    .digest('hex');
+}
+
+export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
+  const codes = new Set<string>();
+  while (codes.size < count) {
+    let raw = '';
+    for (let i = 0; i < RECOVERY_CODE_LENGTH; i += 1) {
+      raw += RECOVERY_ALPHABET[crypto.randomInt(0, RECOVERY_ALPHABET.length)];
+    }
+    codes.add(formatRecoveryCode(raw));
+  }
+  return [...codes];
+}
+
+/** Replaces all of a user's recovery codes and returns the new plaintext set once. */
+export async function issueRecoveryCodes(userId: number): Promise<string[]> {
+  const codes = generateRecoveryCodes();
+  const hashes = codes.map((code) => hashRecoveryCode(userId, code));
+  await tx(async (client) => {
+    await client.query('DELETE FROM recovery_codes WHERE user_id = $1', [userId]);
+    await client.query(
+      `INSERT INTO recovery_codes (user_id, code_hash)
+       SELECT $1::int, unnest($2::text[])`,
+      [userId, hashes],
+    );
+  });
+  return codes;
+}
+
+export async function recoveryCodeStatus(userId: number): Promise<RecoveryCodesStatus> {
+  const row = await one<{ total: number; remaining: number; created_at: Date | null }>(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE used_at IS NULL)::int AS remaining,
+            MAX(created_at) AS created_at
+       FROM recovery_codes
+      WHERE user_id = $1`,
+    [userId],
+  );
+  return {
+    total: row?.total ?? 0,
+    remaining: row?.remaining ?? 0,
+    createdAt: toIso(row?.created_at),
+  };
+}
+
+/**
+ * Atomically consumes a recovery code, sets the new password hash, bumps the
+ * session epoch and revokes all refresh tokens. Returns null if the code is
+ * invalid/already used. The caller is responsible for hashing the new password.
+ */
+export async function recoverAccountWithCode(
+  username: string,
+  code: string,
+  newPasswordHash: string,
+): Promise<UserRow | null> {
+  const normalized = normalizeRecoveryCode(code);
+  if (normalized.length !== RECOVERY_CODE_LENGTH) return null;
+  const user = await findUserByUsername(username);
+  if (!user) return null;
+  const codeHash = hashRecoveryCode(user.id, normalized);
+  return tx(async (client) => {
+    const consumed = await client.query(
+      `UPDATE recovery_codes
+          SET used_at = NOW()
+        WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+        RETURNING id`,
+      [user.id, codeHash],
+    );
+    if (consumed.rowCount !== 1) return null;
+    const updated = await client.query<UserRow>(
+      `UPDATE users
+          SET password_hash = $1, session_epoch = session_epoch + 1
+        WHERE id = $2
+        RETURNING *`,
+      [newPasswordHash, user.id],
+    );
+    await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [user.id]);
+    return updated.rows[0] ?? null;
+  });
+}
+
+// --- Email recovery codes ---------------------------------------------------
+
+export const EMAIL_CODE_TTL_S = 600;
+export const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+export function normalizeEmailCode(input: string): string {
+  return input.replace(/\D/g, '').slice(0, 6);
+}
+
+export function generateEmailCode(): string {
+  return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+}
+
+export function hashEmailCode(userId: number, email: string, code: string): string {
+  return crypto
+    .createHmac('sha256', config.jwtSecret)
+    .update(`pigeon-email-code-v1:${userId}:${normalizeEmail(email)}:${normalizeEmailCode(code)}`)
+    .digest('hex');
+}
+
+export async function findUserByIdentifier(identifier: string): Promise<UserRow | null> {
+  return one<UserRow>(
+    `SELECT * FROM users
+      WHERE LOWER(username) = LOWER($1)
+         OR (email IS NOT NULL AND LOWER(email) = LOWER($1))
+      LIMIT 1`,
+    [identifier.trim()],
+  );
+}
+
+/** Stores a fresh 6-digit recovery code (10 min TTL, 5 attempts) and returns it once. */
+export async function issueEmailRecoveryCode(user: UserRow): Promise<string | null> {
+  if (!user.email) return null;
+  const email = normalizeEmail(user.email);
+  const code = generateEmailCode();
+  const codeHash = hashEmailCode(user.id, email, code);
+  await tx(async (client) => {
+    await client.query("DELETE FROM email_codes WHERE user_id = $1 AND purpose = 'recover' AND used_at IS NULL", [user.id]);
+    await client.query(
+      `INSERT INTO email_codes (user_id, purpose, code_hash, expires_at)
+       VALUES ($1, 'recover', $2, NOW() + make_interval(secs => $3))`,
+      [user.id, codeHash, EMAIL_CODE_TTL_S],
+    );
+  });
+  return code;
+}
+
+/** Verifies and consumes the latest email code, then resets the password atomically. */
+export async function recoverAccountWithEmailCode(
+  identifier: string,
+  code: string,
+  newPasswordHash: string,
+): Promise<UserRow | null> {
+  const normalizedCode = normalizeEmailCode(code);
+  if (normalizedCode.length !== 6) return null;
+  const user = await findUserByIdentifier(identifier);
+  if (!user || !user.email) return null;
+  const codeHash = hashEmailCode(user.id, user.email, normalizedCode);
+  return tx(async (client) => {
+    const { rows } = await client.query<{ id: number; code_hash: string; attempts: number }>(
+      `SELECT id, code_hash, attempts
+         FROM email_codes
+        WHERE user_id = $1 AND purpose = 'recover'
+          AND used_at IS NULL AND expires_at > NOW()
+        ORDER BY id DESC
+        LIMIT 1
+        FOR UPDATE`,
+      [user.id],
+    );
+    const row = rows[0];
+    if (!row || row.attempts >= EMAIL_CODE_MAX_ATTEMPTS) return null;
+    const expected = Buffer.from(row.code_hash.trim());
+    const provided = Buffer.from(codeHash);
+    const matches = expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+    if (!matches) {
+      await client.query('UPDATE email_codes SET attempts = attempts + 1 WHERE id = $1', [row.id]);
+      return null;
+    }
+    await client.query('UPDATE email_codes SET used_at = NOW() WHERE id = $1', [row.id]);
+    await client.query(
+      "UPDATE email_codes SET used_at = NOW() WHERE user_id = $1 AND purpose = 'recover' AND used_at IS NULL",
+      [user.id],
+    );
+    const updated = await client.query<UserRow>(
+      `UPDATE users
+          SET password_hash = $1, session_epoch = session_epoch + 1
+        WHERE id = $2
+        RETURNING *`,
+      [newPasswordHash, user.id],
+    );
+    await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [user.id]);
+    return updated.rows[0] ?? null;
+  });
 }
 
 // --- Users ------------------------------------------------------------------
@@ -146,15 +370,20 @@ export async function revokeAllRefreshTokens(userId: number): Promise<void> {
 export type UserRow = {
   id: number;
   username: string;
+  email: string | null;
   password_hash: string;
   avatar_emoji: string;
   avatar_color: string;
   notify_messages: boolean;
   notify_pigeon: boolean;
   read_receipts: boolean;
+  show_last_seen: boolean;
+  last_seen_at: Date | null;
   locale: string;
   is_admin: boolean;
   session_epoch: number;
+  terms_version: string | null;
+  terms_accepted_at: Date | null;
   created_at: Date;
 };
 
@@ -162,14 +391,19 @@ export function userToMe(row: UserRow): Me {
   return {
     id: row.id,
     username: row.username,
+    email: row.email ?? null,
     avatarEmoji: normalizeAvatarId(row.avatar_emoji),
     avatarColor: row.avatar_color,
     notifyMessages: row.notify_messages,
     notifyPigeon: row.notify_pigeon,
     readReceipts: row.read_receipts,
+    showLastSeen: row.show_last_seen,
     locale: (LOCALES as readonly string[]).includes(row.locale) ? (row.locale as Locale) : 'it',
     isAdmin: row.is_admin,
     createdAt: toIsoRequired(row.created_at),
+    termsVersion: row.terms_version ?? null,
+    termsAcceptedAt: toIso(row.terms_accepted_at),
+    needsTermsAcceptance: row.terms_version !== LEGAL_VERSION,
   };
 }
 
@@ -201,6 +435,8 @@ export type AppEnv = {
   Variables: {
     user: UserRow;
     ip: string;
+    /** id of the refresh-token session behind the access token (null for old tokens) */
+    sessionId: number | null;
   };
 };
 
@@ -210,10 +446,35 @@ export function bearerToken(header: string | undefined | null): string | null {
   return match ? match[1].trim() : null;
 }
 
-export async function resolveAccessToken(token: string): Promise<UserRow> {
+export async function sessionIsActive(userId: number, sessionId: number): Promise<boolean> {
+  const row = await one<{ id: number }>(
+    'SELECT id FROM refresh_tokens WHERE id = $1 AND user_id = $2 AND expires_at > NOW()',
+    [sessionId, userId],
+  );
+  return Boolean(row);
+}
+
+export async function resolveAccessToken(token: string): Promise<{ user: UserRow; sessionId: number | null }> {
   const payload = verifyAccessToken(token);
   if (!payload) throw unauthorized('auth.session_expired');
   const user = await findUserById(payload.sub);
   if (!user || user.session_epoch !== payload.epoch) throw unauthorized('auth.session_expired');
-  return user;
+  if (payload.sid !== undefined) {
+    // Tokens are tied to a refresh-token session: revoking/logging out that
+    // session invalidates its access token immediately, not just at expiry.
+    if (!(await sessionIsActive(user.id, payload.sid))) throw unauthorized('auth.session_expired');
+  }
+  return { user, sessionId: payload.sid ?? null };
+}
+
+// Presence is only stored for users who opted in, and written at most every
+// few minutes to keep it cheap.
+const lastSeenWrites = new Map<number, number>();
+const LAST_SEEN_THROTTLE_MS = 5 * 60_000;
+
+export async function touchLastSeen(userId: number, now = Date.now()): Promise<void> {
+  const previous = lastSeenWrites.get(userId) ?? 0;
+  if (now - previous < LAST_SEEN_THROTTLE_MS) return;
+  lastSeenWrites.set(userId, now);
+  await exec('UPDATE users SET last_seen_at = NOW() WHERE id = $1 AND show_last_seen', [userId]);
 }

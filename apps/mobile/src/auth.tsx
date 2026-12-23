@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { Me } from '@pigeon/shared';
+import type { Me, RegisterPayload, SessionPayload } from '@pigeon/shared';
 import { api, getApiSession, setApiSession, setSessionChangeHandler, type Session } from './api';
 import { unregisterPush } from './push';
 import { storage } from './storage';
@@ -10,10 +10,15 @@ type AuthValue = {
   session: Session | null;
   booting: boolean;
   login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string) => Promise<void>;
+  register: (username: string, password: string, email: string | undefined, acceptTerms: boolean) => Promise<string[]>;
+  recover: (username: string, code: string, newPassword: string) => Promise<void>;
+  requestEmailRecovery: (identifier: string) => Promise<void>;
+  recoverWithEmail: (identifier: string, code: string, newPassword: string) => Promise<void>;
+  pendingRecoveryCodes: string[] | null;
+  clearPendingRecoveryCodes: () => void;
   logout: () => Promise<void>;
   applySession: (next: Session) => Promise<void>;
-  updateUser: (patch: Partial<Pick<Me, 'username' | 'avatarEmoji' | 'avatarColor' | 'notifyMessages' | 'notifyPigeon' | 'readReceipts' | 'locale'>>) => Promise<Me>;
+  updateUser: (patch: Partial<Pick<Me, 'username' | 'avatarEmoji' | 'avatarColor' | 'notifyMessages' | 'notifyPigeon' | 'readReceipts' | 'showLastSeen' | 'locale'>>) => Promise<Me>;
   deleteAccount: (password: string) => Promise<void>;
 };
 
@@ -22,10 +27,12 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSessionState] = useState<Session | null>(null);
   const [booting, setBooting] = useState(true);
+  const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[] | null>(null);
 
   const persist = useCallback(async (next: Session | null) => {
     setApiSession(next);
     setSessionState(next);
+    setPendingRecoveryCodes(null);
     if (next) await storage.set(SESSION_KEY, JSON.stringify(next));
     else await storage.remove(SESSION_KEY);
   }, []);
@@ -36,7 +43,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setApiSession(next);
       setSessionState(next);
       if (next) void storage.set(SESSION_KEY, JSON.stringify(next));
-      else void storage.remove(SESSION_KEY);
+      else {
+        void storage.remove(SESSION_KEY);
+        setPendingRecoveryCodes(null);
+      }
     });
     return () => setSessionChangeHandler(() => undefined);
   }, []);
@@ -94,16 +104,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const register = useCallback(
-    async (username: string, password: string) => {
-      const next = await api<Session>('/api/auth/register', {
+    async (username: string, password: string, email: string | undefined, acceptTerms: boolean) => {
+      const next = await api<RegisterPayload>('/api/auth/register', {
         method: 'POST',
-        body: { username: username.trim(), password },
+        body: {
+          username: username.trim(),
+          password,
+          acceptTerms,
+          ...(email && email.trim() ? { email: email.trim() } : {}),
+        },
+        auth: false,
+      });
+      // Never persist recovery codes in the session storage: show them once.
+      const { recoveryCodes, ...sessionPayload } = next;
+      await persist(sessionPayload);
+      setPendingRecoveryCodes(recoveryCodes ?? []);
+      return recoveryCodes ?? [];
+    },
+    [persist],
+  );
+
+  const recover = useCallback(
+    async (username: string, code: string, newPassword: string) => {
+      const next = await api<SessionPayload>('/api/auth/recover', {
+        method: 'POST',
+        body: { username: username.trim(), code, newPassword },
         auth: false,
       });
       await persist(next);
     },
     [persist],
   );
+
+  const requestEmailRecovery = useCallback(async (identifier: string) => {
+    await api('/api/auth/recover/request', {
+      method: 'POST',
+      body: { identifier: identifier.trim() },
+      auth: false,
+    });
+  }, []);
+
+  const recoverWithEmail = useCallback(
+    async (identifier: string, code: string, newPassword: string) => {
+      const next = await api<SessionPayload>('/api/auth/recover/email', {
+        method: 'POST',
+        body: { identifier: identifier.trim(), code: code.trim(), newPassword },
+        auth: false,
+      });
+      await persist(next);
+    },
+    [persist],
+  );
+
+  const clearPendingRecoveryCodes = useCallback(() => {
+    setPendingRecoveryCodes(null);
+  }, []);
 
   const logout = useCallback(async () => {
     const current = session;
@@ -143,8 +198,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ session, booting, login, register, logout, applySession, updateUser, deleteAccount }),
-    [session, booting, login, register, logout, applySession, updateUser, deleteAccount],
+    () => ({
+      session,
+      booting,
+      login,
+      register,
+      recover,
+      requestEmailRecovery,
+      recoverWithEmail,
+      pendingRecoveryCodes,
+      clearPendingRecoveryCodes,
+      logout,
+      applySession,
+      updateUser,
+      deleteAccount,
+    }),
+    [session, booting, login, register, recover, requestEmailRecovery, recoverWithEmail, pendingRecoveryCodes, clearPendingRecoveryCodes, logout, applySession, updateUser, deleteAccount],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

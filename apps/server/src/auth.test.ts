@@ -4,15 +4,30 @@ import assert from 'node:assert/strict';
 // config.ts falls back to an ephemeral dev secret when JWT_SECRET is not set.
 process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'test-secret-test-secret-test-secret-1234';
 
-const { passwordNeedsRehash, signAccessToken, verifyAccessToken, hashPassword, verifyPassword } = await import('./auth');
+const {
+  passwordNeedsRehash,
+  signAccessToken,
+  verifyAccessToken,
+  hashPassword,
+  verifyPassword,
+  generateRecoveryCodes,
+  normalizeRecoveryCode,
+  formatRecoveryCode,
+  hashRecoveryCode,
+  RECOVERY_CODE_COUNT,
+  normalizeEmailCode,
+  generateEmailCode,
+  hashEmailCode,
+} = await import('./auth');
 const { withinLimit, recordHit, loginBlocked, recordLoginFailure, clearLoginFailures } = await import('./ratelimit');
 
 test('access tokens round-trip and reject tampering', () => {
-  const token = signAccessToken(42, 3);
+  const token = signAccessToken(42, 3, 7);
   const payload = verifyAccessToken(token);
   assert.ok(payload);
   assert.equal(payload?.sub, 42);
   assert.equal(payload?.epoch, 3);
+  assert.equal(payload?.sid, 7);
 
   // Tampered payload keeps the old signature.
   const [header, , signature] = token.split('.');
@@ -20,7 +35,7 @@ test('access tokens round-trip and reject tampering', () => {
   assert.equal(verifyAccessToken(forged), null);
 
   // Expired token.
-  const expired = signAccessToken(42, 3, Date.now() - 3600_000);
+  const expired = signAccessToken(42, 3, null, Date.now() - 3600_000);
   assert.equal(verifyAccessToken(expired), null);
   assert.equal(verifyAccessToken('not-a-token'), null);
 });
@@ -52,6 +67,34 @@ test('legacy Argon2id hashes are verified and flagged for rehash', async () => {
   assert.equal(await verifyPassword('legacy-pass-123', 'garbage'), false);
   assert.equal(passwordNeedsRehash(legacy), true);
   assert.equal(passwordNeedsRehash(await hashPassword('new-password')), false);
+});
+
+test('recovery codes are high-entropy, formatted and hashed per user', () => {
+  const codes = generateRecoveryCodes();
+  assert.equal(codes.length, RECOVERY_CODE_COUNT);
+  assert.equal(new Set(codes).size, codes.length);
+  for (const code of codes) {
+    assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.equal(normalizeRecoveryCode(code).length, 12);
+    assert.equal(formatRecoveryCode(normalizeRecoveryCode(code).toLowerCase()), code);
+  }
+  const code = codes[0];
+  const hash = hashRecoveryCode(7, code);
+  assert.equal(hash.length, 64);
+  assert.equal(hash, hashRecoveryCode(7, ` ${code.toLowerCase()} `));
+  assert.notEqual(hash, hashRecoveryCode(8, code));
+  assert.notEqual(hash, hashRecoveryCode(7, codes[1]));
+});
+
+test('email recovery codes are 6 digits and hashed per user/email', () => {
+  const code = generateEmailCode();
+  assert.match(code, /^\d{6}$/);
+  assert.equal(normalizeEmailCode(' 12-34 56 '), '123456');
+  const hash = hashEmailCode(3, 'User@Example.com', code);
+  assert.equal(hash, hashEmailCode(3, 'user@example.com ', code));
+  assert.notEqual(hash, hashEmailCode(4, 'user@example.com', code));
+  assert.notEqual(hash, hashEmailCode(3, 'other@example.com', code));
+  assert.notEqual(hash, hashEmailCode(3, 'user@example.com', '000000' === code ? '111111' : '000000'));
 });
 
 test('sliding window limiter blocks after the limit', () => {

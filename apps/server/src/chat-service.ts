@@ -2,10 +2,12 @@ import {
   currentHunger,
   MESSAGE_EDIT_WINDOW_S,
   normalizeAvatarId,
+  pigeonStage,
   pigeonStyleFromRow,
   type ChatState,
   type ChatStatus,
   type ConversationSummary,
+  type DovecotePigeon,
   type HomePayload,
   type Message,
   type PigeonState,
@@ -42,23 +44,149 @@ export type PigeonRow = {
   hunger: number;
   hunger_updated_at: Date;
   last_spoke_at: Date | null;
+  stage: string;
   created_at: Date;
 };
 
-export function pigeonPayload(row: PigeonRow | null, meId: number, nowMs = Date.now()): PigeonState | null {
-  if (!row) return null;
+/** A pigeon waiting in the shared dovecote. */
+export type DovecoteRow = {
+  id: number;
+  name: string;
+  personality: string;
+  color: string;
+  eyes: string | null;
+  food: string;
+  accessories: string | null;
+  stage: string;
+  origin: 'wild' | 'returned';
+  reserved_chat_id: number | null;
+  reserved_at: Date | null;
+  created_at: Date;
+};
+
+export type PigeonRequestWithCandidate = {
+  requestedBy: number;
+  createdAt: Date;
+  candidate: DovecoteRow;
+};
+
+type PendingRow = {
+  chat_id: number;
+  r_requested_by: number;
+  r_created_at: Date;
+  d_id: number;
+  d_name: string;
+  d_personality: string;
+  d_color: string;
+  d_eyes: string | null;
+  d_food: string;
+  d_accessories: string | null;
+  d_stage: string;
+  d_origin: 'wild' | 'returned';
+  d_reserved_chat_id: number | null;
+  d_reserved_at: Date | null;
+  d_created_at: Date;
+};
+
+// One joined query gives us the pending request plus the pigeon it points at.
+const PENDING_SELECT = `
+  SELECT r.chat_id, r.requested_by AS r_requested_by, r.created_at AS r_created_at,
+         d.id AS d_id, d.name AS d_name, d.personality AS d_personality,
+         d.color AS d_color, d.eyes AS d_eyes, d.food AS d_food,
+         d.accessories AS d_accessories, d.stage AS d_stage,
+         d.origin AS d_origin, d.reserved_chat_id AS d_reserved_chat_id,
+         d.reserved_at AS d_reserved_at, d.created_at AS d_created_at
+    FROM pigeon_requests r
+    JOIN dovecote d ON d.id = r.dovecote_id
+`;
+
+function mapPendingRow(row: PendingRow): PigeonRequestWithCandidate {
   return {
-    status: row.status,
-    requestedByMe: row.requested_by === meId,
-    name: row.name,
-    personality: (row.personality ?? null) as PigeonState['personality'],
-    hunger: currentHunger(row.hunger, row.hunger_updated_at, nowMs),
-    style: pigeonStyleFromRow(row as unknown as Record<string, unknown>),
+    requestedBy: row.r_requested_by,
+    createdAt: row.r_created_at,
+    candidate: {
+      id: row.d_id,
+      name: row.d_name,
+      personality: row.d_personality,
+      color: row.d_color,
+      eyes: row.d_eyes,
+      food: row.d_food,
+      accessories: row.d_accessories,
+      stage: row.d_stage,
+      origin: row.d_origin,
+      reserved_chat_id: row.d_reserved_chat_id,
+      reserved_at: row.d_reserved_at,
+      created_at: row.d_created_at,
+    },
   };
+}
+
+export function dovecotePayload(row: DovecoteRow): DovecotePigeon {
+  return {
+    id: row.id,
+    name: row.name,
+    personality: row.personality as DovecotePigeon['personality'],
+    style: pigeonStyleFromRow(row as unknown as Record<string, unknown>),
+    stage: pigeonStage(row.stage),
+    origin: row.origin,
+  };
+}
+
+export function pigeonPayload(
+  row: PigeonRow | null,
+  pending: PigeonRequestWithCandidate | null,
+  meId: number,
+  nowMs = Date.now(),
+): PigeonState | null {
+  const candidate = pending ? dovecotePayload(pending.candidate) : null;
+  const pendingState = pending && candidate
+    ? {
+        requestedByMe: pending.requestedBy === meId,
+        candidate,
+        replacesActive: Boolean(row && row.status === 'active'),
+      }
+    : null;
+
+  if (row && row.status === 'active') {
+    return {
+      status: 'active',
+      requestedByMe: row.requested_by === meId,
+      name: row.name,
+      personality: (row.personality ?? null) as PigeonState['personality'],
+      hunger: currentHunger(row.hunger, row.hunger_updated_at, nowMs),
+      style: pigeonStyleFromRow(row as unknown as Record<string, unknown>),
+      stage: pigeonStage(row.stage),
+      pending: pendingState,
+    };
+  }
+  // No active pigeon (or a legacy pending row): show the request itself.
+  if (candidate && pendingState) {
+    return {
+      status: 'pending',
+      requestedByMe: pendingState.requestedByMe,
+      name: candidate.name,
+      personality: candidate.personality,
+      hunger: 0,
+      style: candidate.style,
+      stage: candidate.stage,
+      pending: pendingState,
+    };
+  }
+  return null;
 }
 
 export async function getPigeonRow(chatId: number): Promise<PigeonRow | null> {
   return one<PigeonRow>('SELECT * FROM pigeons WHERE chat_id = $1', [chatId]);
+}
+
+export async function getPigeonRequest(chatId: number): Promise<PigeonRequestWithCandidate | null> {
+  const row = await one<PendingRow>(`${PENDING_SELECT} WHERE r.chat_id = $1`, [chatId]);
+  return row ? mapPendingRow(row) : null;
+}
+
+export async function getPigeonState(chatId: number, meId: number, nowMs = Date.now()): Promise<PigeonState | null> {
+  const [row, pending] = await Promise.all([getPigeonRow(chatId), getPigeonRequest(chatId)]);
+  return pigeonPayload(row, pending, meId, nowMs);
 }
 
 export async function getChatRow(chatId: number): Promise<ChatRow | null> {
@@ -298,10 +426,11 @@ export async function buildChatState(chat: ChatRow, partner: UserRow, meId: numb
   const pending = !blocked && chat.status === 'pending';
   const isRequester = chat.requested_by === meId;
 
-  const [{ messages, hasMore }, pinned, pigeonRow] = await Promise.all([
+  const [{ messages, hasMore }, pinned, pigeonRow, pigeonRequest] = await Promise.all([
     fetchLastMessages(chat.id, meId, 50),
     fetchPinnedMessage(chat.id, meId),
     getPigeonRow(chat.id),
+    getPigeonRequest(chat.id),
   ]);
 
   const reads = await query<{ user_id: number; last_read_message_id: number }>(
@@ -334,13 +463,21 @@ export async function buildChatState(chat: ChatRow, partner: UserRow, meId: numb
     blockedByMe: flags.byMe,
     blockedByThem: flags.byThem,
     disappearingSeconds: chat.disappearing_seconds,
-    partner: { ...publicUser(partner), readReceipts: partner.read_receipts },
+    partner: {
+      ...publicUser(partner),
+      readReceipts: partner.read_receipts,
+      // Presence is only shared inside an active, non-blocked conversation.
+      lastSeenAt:
+        chat.status === 'accepted' && !blocked && partner.show_last_seen
+          ? toIso(partner.last_seen_at)
+          : null,
+    },
     messages,
     hasMore,
     pinned,
     partnerReadMessageId: partner.read_receipts ? partnerRead : 0,
     firstUnreadId,
-    pigeon: pigeonPayload(pigeonRow, meId, nowMs),
+    pigeon: pigeonPayload(pigeonRow, pigeonRequest, meId, nowMs),
   };
 }
 
@@ -366,6 +503,7 @@ type ConversationRow = {
   p_accessories: string | null;
   p_hunger: number | null;
   p_hunger_updated_at: Date | null;
+  p_stage: string | null;
   p_created_at: Date | null;
 };
 
@@ -381,7 +519,8 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
             p.id AS p_id, p.status AS p_status, p.requested_by AS p_requested_by, p.name AS p_name,
             p.personality AS p_personality, p.color AS p_color, p.eyes AS p_eyes, p.food AS p_food,
             p.accessories AS p_accessories, p.hunger AS p_hunger,
-            p.hunger_updated_at AS p_hunger_updated_at, p.created_at AS p_created_at
+            p.hunger_updated_at AS p_hunger_updated_at, p.stage AS p_stage,
+            p.created_at AS p_created_at
        FROM chats c
        JOIN users u ON u.id = CASE WHEN c.user_a_id = $1 THEN c.user_b_id ELSE c.user_a_id END
        LEFT JOIN pigeons p ON p.chat_id = c.id
@@ -413,33 +552,39 @@ export async function buildHome(meId: number, nowMs = Date.now()): Promise<HomeP
     for (const row of rows) lastMessages.set(row.chat_id, mapMessageRow(row, meId, nowMs));
   }
 
+  const pendingByChat = new Map<number, PigeonRequestWithCandidate>();
+  if (chatIds.length > 0) {
+    const pendingRows = await query<PendingRow>(`${PENDING_SELECT} WHERE r.chat_id = ANY($1::int[])`, [chatIds]);
+    for (const pending of pendingRows) pendingByChat.set(pending.chat_id, mapPendingRow(pending));
+  }
+
   const conversations: ConversationSummary[] = convRows.map((row) => {
     const last = lastMessages.get(row.chat_id) ?? null;
     const lastActivity = last
       ? (last.deletedAt ? last.updatedAt : last.createdAt)
       : toIsoRequired(row.created_at);
-    const pigeon: PigeonState | null = row.p_id === null || row.p_status === null
+    const pigeonRow: PigeonRow | null = row.p_id === null || row.p_status === null
       ? null
-      : pigeonPayload(
-          {
-            id: row.p_id,
-            chat_id: row.chat_id,
-            status: row.p_status,
-            requested_by: row.p_requested_by ?? 0,
-            name: row.p_name,
-            personality: row.p_personality,
-            color: row.p_color ?? 'grigio',
-            eyes: row.p_eyes,
-            food: row.p_food ?? 'panettone',
-            accessories: row.p_accessories,
-            hunger: row.p_hunger ?? 0,
-            hunger_updated_at: row.p_hunger_updated_at ?? new Date(),
-            last_spoke_at: null,
-            created_at: row.p_created_at ?? new Date(),
-          },
-          meId,
-          nowMs,
-        );
+      : {
+          id: row.p_id,
+          chat_id: row.chat_id,
+          status: row.p_status,
+          requested_by: row.p_requested_by ?? 0,
+          name: row.p_name,
+          personality: row.p_personality,
+          color: row.p_color ?? 'grigio',
+          eyes: row.p_eyes,
+          food: row.p_food ?? 'panettone',
+          accessories: row.p_accessories,
+          hunger: row.p_hunger ?? 0,
+          hunger_updated_at: row.p_hunger_updated_at ?? new Date(),
+          last_spoke_at: null,
+          stage: row.p_stage ?? 'adult',
+          created_at: row.p_created_at ?? new Date(),
+        };
+    const pigeon: PigeonState | null = row.p_id === null && !pendingByChat.has(row.chat_id)
+      ? null
+      : pigeonPayload(pigeonRow, pendingByChat.get(row.chat_id) ?? null, meId, nowMs);
     return {
       chatId: row.chat_id,
       partner: {

@@ -7,10 +7,12 @@ import {
   PIGEON_COLORS,
   PIGEON_EYE_COLORS,
   PIGEON_FOODS,
+  PIGEON_LIFE_STAGES,
   PIGEON_NAMES,
   PIGEON_PERSONALITIES,
   PIGEON_START_HUNGER,
   type PigeonAnimation,
+  type PigeonLifeStage,
   type PigeonPersonality,
 } from './constants';
 
@@ -72,6 +74,55 @@ export function personalityProfile(personality: string | null | undefined): Pers
   return PIGEON_PERSONALITY_PROFILES[key] ?? PIGEON_PERSONALITY_PROFILES.chaotic;
 }
 
+// --- Age & life stages -------------------------------------------------------
+
+export type LifeStageProfile = {
+  /** Multiplier applied to the spontaneous-coo interval (lower = coos more often). */
+  cooGapFactor: number;
+  /** Lottie playback speed multiplier. */
+  animationSpeed: number;
+  /** Extra idle animations this stage likes, in front of the personality ones. */
+  idleAnimations: PigeonAnimation[];
+};
+
+// Life stage changes behaviour on top of personality: chicks are bouncier and need
+// attention, elders are slower, sleepier and quieter. It is a fixed trait, not derived from time.
+export const PIGEON_STAGE_PROFILES: Record<PigeonLifeStage, LifeStageProfile> = {
+  baby: { cooGapFactor: 0.85, animationSpeed: 1.15, idleAnimations: ['hop', 'happy', 'walk'] },
+  young: { cooGapFactor: 0.95, animationSpeed: 1.05, idleAnimations: ['hop', 'walk', 'happy', 'dance'] },
+  adult: { cooGapFactor: 1, animationSpeed: 1, idleAnimations: [] },
+  elder: { cooGapFactor: 1.25, animationSpeed: 0.85, idleAnimations: ['sleep', 'read', 'idle', 'coo'] },
+};
+
+/** Normalises a stored life stage; unknown values fall back to adult. */
+export function pigeonStage(value: unknown): PigeonLifeStage {
+  return typeof value === 'string' && (PIGEON_LIFE_STAGES as readonly string[]).includes(value)
+    ? (value as PigeonLifeStage)
+    : 'adult';
+}
+
+export function lifeStageProfile(stage: PigeonLifeStage | null | undefined): LifeStageProfile {
+  return PIGEON_STAGE_PROFILES[(stage ?? 'adult') as PigeonLifeStage] ?? PIGEON_STAGE_PROFILES.adult;
+}
+
+/** Personality and life stage combined: the profile the app actually animates. */
+export function behaviourProfile(
+  personality: string | null | undefined,
+  stage: PigeonLifeStage | null | undefined,
+): PersonalityProfile {
+  const base = personalityProfile(personality);
+  const life = lifeStageProfile(stage);
+  const idleAnimations = [...life.idleAnimations, ...base.idleAnimations].filter(
+    (animation, index, list) => list.indexOf(animation) === index,
+  );
+  return {
+    ...base,
+    cooGapFactor: base.cooGapFactor * life.cooGapFactor,
+    animationSpeed: base.animationSpeed * life.animationSpeed,
+    idleAnimations,
+  };
+}
+
 export type PigeonStyle = {
   color: string;
   eyes: string | null;
@@ -125,16 +176,18 @@ export function speakGapRange(band: HungerBand): [number, number] {
 }
 
 // Deterministic per (band, seed) so the rhythm does not depend on poll frequency.
-// Personality scales the gap: affectionate/chaotic coo more, lazy/grumpy less.
+// Personality and life stage scale the gap: affectionate/chaotic/chicks coo more, lazy/grumpy/elders less.
 export function speakGapSeconds(
   band: HungerBand,
   seed: number,
   personality?: string | null,
+  stage?: PigeonLifeStage | null,
 ): number {
   const [min, max] = speakGapRange(band);
   const span = max - min + 1;
   const base = min + (Math.abs(Math.trunc(seed)) % span);
-  const factor = personality ? personalityProfile(personality).cooGapFactor : 1;
+  const factor = (personality ? personalityProfile(personality).cooGapFactor : 1)
+    * (stage ? lifeStageProfile(stage).cooGapFactor : 1);
   return Math.max(5 * 60, Math.round(base * factor));
 }
 

@@ -69,8 +69,15 @@ export default function LoginScreen() {
         placeholder="••••••••"
         returnKeyType="go"
         onSubmitEditing={submit}
-        error={error}
       />
+      <Pressable
+        onPress={() => router.push('/recover' as never)}
+        accessibilityRole="link"
+        style={styles.forgot}
+      >
+        <Text style={styles.link}>{t('auth.login.forgot')}</Text>
+      </Pressable>
+      {error ? <Text style={styles.error}>{error}</Text> : null}
       <Button
         title={t('auth.login.submit')}
         onPress={submit}
@@ -86,4 +93,6 @@ const styles = StyleSheet.create({
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   footerText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted },
   link: { fontFamily: fonts.semibold, fontSize: 14, color: colors.primary },
+  forgot: { alignSelf: 'flex-end', marginTop: -4 },
+  error: { fontFamily: fonts.medium, fontSize: 12, color: colors.red },
 });

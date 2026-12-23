@@ -27,6 +27,12 @@ services:
       DATABASE_URL: postgres://pigeon:pigeon@db:5432/pigeon
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production-please-32chars}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-Pigeon <no-reply@pigeon.local>}
     ports:
       - "4000:4000"
     depends_on:

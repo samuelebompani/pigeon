@@ -1,26 +1,57 @@
 import type { PigeonStyle } from './pigeon';
-import type { Locale, PigeonPersonality, ReportReason } from './constants';
+import type { Locale, PigeonLifeStage, PigeonPersonality, ReportReason } from './constants';
 
 export type PublicUser = {
   id: number;
   username: string;
   avatarEmoji: string;
   avatarColor: string;
+  /** Only present (non-null) when the user opted in to sharing it. */
+  lastSeenAt?: string | null;
 };
 
 export type Me = PublicUser & {
+  email: string | null;
   notifyMessages: boolean;
   notifyPigeon: boolean;
   readReceipts: boolean;
+  showLastSeen: boolean;
   locale: Locale;
   isAdmin: boolean;
   createdAt: string;
+  termsVersion: string | null;
+  termsAcceptedAt: string | null;
+  /** True when the stored acceptance is missing or older than the server's current version. */
+  needsTermsAcceptance: boolean;
+};
+
+/** A logged-in device / refresh-token session. */
+export type SessionInfo = {
+  id: number;
+  userAgent: string;
+  createdAt: string;
+  lastUsedAt: string;
+  current: boolean;
 };
 
 export type SessionPayload = {
   user: Me;
   accessToken: string;
   refreshToken: string;
+};
+
+export type RegisterPayload = SessionPayload & {
+  recoveryCodes: string[];
+};
+
+export type RecoveryCodesStatus = {
+  total: number;
+  remaining: number;
+  createdAt: string | null;
+};
+
+export type RecoveryCodesPayload = RecoveryCodesStatus & {
+  codes: string[];
 };
 
 export type ChatStatus = 'pending' | 'accepted' | 'declined';
@@ -58,6 +89,25 @@ export type Message = {
   canDelete: boolean;
 };
 
+/** A pigeon waiting in the shared dovecote, ready to be adopted. */
+export type DovecotePigeon = {
+  id: number;
+  name: string;
+  personality: PigeonPersonality;
+  style: PigeonStyle;
+  /** Fixed life stage: pigeons never age over time. */
+  stage: PigeonLifeStage;
+  origin: 'wild' | 'returned';
+};
+
+/** An adoption (or swap) waiting for the partner's answer. */
+export type PendingPigeonRequest = {
+  requestedByMe: boolean;
+  candidate: DovecotePigeon;
+  /** True when the chat already has a pigeon that would go back to the dovecote. */
+  replacesActive: boolean;
+};
+
 export type PigeonState = {
   status: 'pending' | 'active';
   requestedByMe: boolean;
@@ -65,6 +115,10 @@ export type PigeonState = {
   personality: PigeonPersonality | null;
   hunger: number;
   style: PigeonStyle;
+  /** Fixed life stage (chick/young/adult/elder); it does not change over time. */
+  stage: PigeonLifeStage;
+  /** Present while an adoption/swap request is waiting for an answer. */
+  pending: PendingPigeonRequest | null;
 };
 
 export type ConversationSummary = {
@@ -131,10 +185,18 @@ export type PigeonAction =
 
 // --- WebSocket protocol -------------------------------------------------------
 
+/** Who sent a message, so in-app notifications can show a name and avatar without extra requests. */
+export type MessageSender = {
+  name: string;
+  isPigeon: boolean;
+  avatarEmoji: string;
+  avatarColor: string;
+};
+
 // Events are delivered per-recipient already personalised (mine flags, bookmarks, etc.).
 export type ServerEvent =
   | { type: 'hello'; userId: number }
-  | { type: 'message:new'; chatId: number; message: Message }
+  | { type: 'message:new'; chatId: number; message: Message; sender?: MessageSender }
   | { type: 'message:updated'; chatId: number; message: Message }
   | { type: 'message:removed'; chatId: number; messageId: number }
   | { type: 'typing'; chatId: number; userId: number; typing: boolean }

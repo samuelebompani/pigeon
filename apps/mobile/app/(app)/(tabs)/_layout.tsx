@@ -2,11 +2,14 @@ import React from 'react';
 import { Platform } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../../../src/theme';
 import { useI18n } from '../../../src/i18n';
 
 export default function TabsLayout() {
   const { t } = useI18n();
+  // On the web/PWA the tab bar must leave room for the home indicator / gesture bar.
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
@@ -19,7 +22,9 @@ export default function TabsLayout() {
           maxWidth: 680,
           width: '100%',
           alignSelf: 'center',
-          ...(Platform.OS === 'web' ? { height: 58, paddingBottom: 6, paddingTop: 4 } : null),
+          ...(Platform.OS === 'web'
+            ? { height: 58 + insets.bottom, paddingBottom: Math.max(insets.bottom, 6), paddingTop: 4 }
+            : null),
         },
         tabBarLabelStyle: { fontFamily: fonts.medium, fontSize: 12 },
         sceneStyle: { backgroundColor: colors.bg },

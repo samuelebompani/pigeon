@@ -5,6 +5,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
   AVATAR_COLORS,
   DISAPPEARING_OPTIONS,
+  LEGAL_VERSION,
   LOCALES,
   MESSAGE_EDIT_WINDOW_S,
   MESSAGE_MAX_CHARS,
@@ -23,26 +24,36 @@ import {
   REPORT_REASONS,
   USERNAME_PATTERN,
   isValidAvatar,
+  isValidEmail,
   normalizeAvatarId,
+  normalizeEmail,
   type Locale,
   type Message,
   type SearchResult,
+  type SessionInfo,
 } from '@pigeon/shared';
 import { config } from './config';
-import { exec, one, query } from './db';
+import { exec, one, query, toIsoRequired } from './db';
 import {
   bearerToken,
   findUserById,
+  findUserByIdentifier,
   findUserByUsername,
   hashPassword,
+  issueEmailRecoveryCode,
+  issueRecoveryCodes,
   issueRefreshToken,
   passwordNeedsRehash,
   publicUser,
+  recoverAccountWithCode,
+  recoverAccountWithEmailCode,
+  recoveryCodeStatus,
   resolveAccessToken,
   revokeAllRefreshTokens,
   revokeRefreshToken,
   rotateRefreshToken,
   signAccessToken,
+  touchLastSeen,
   userToMe,
   verifyPassword,
   type AppEnv,
@@ -88,6 +99,7 @@ import {
   emitDisappearing,
   emitMessageNew,
   emitMessageUpdated,
+  emitPigeon,
   emitPinned,
 } from './events';
 import { notifyNewMessage } from './notifications';
@@ -95,11 +107,14 @@ import {
   acceptPigeon,
   cancelPigeon,
   feedPigeon,
+  releasePendingPigeon,
   requestPigeon,
   stylePigeon,
 } from './pigeon-service';
-import { disconnectUser, sendToUser } from './realtime';
+import { listDovecote } from './dovecote';
+import { disconnectSession, disconnectUser, sendToUser } from './realtime';
 import { buildAdminStats } from './admin-stats';
+import { sendRecoveryCodeEmail } from './mail';
 
 export const api = new Hono<AppEnv>();
 
@@ -136,6 +151,9 @@ const PUBLIC_PATHS = new Set([
   '/api/auth/login',
   '/api/auth/refresh',
   '/api/auth/logout',
+  '/api/auth/recover',
+  '/api/auth/recover/request',
+  '/api/auth/recover/email',
 ]);
 
 api.use('*', async (c, next) => {
@@ -145,8 +163,24 @@ api.use('*', async (c, next) => {
   }
   const token = bearerToken(c.req.header('authorization'));
   if (!token) throw unauthorized('auth.required');
-  c.set('user', await resolveAccessToken(token));
+  const { user, sessionId } = await resolveAccessToken(token);
+  c.set('user', user);
+  c.set('sessionId', sessionId);
   c.set('ip', clientIp(c.req.header('x-forwarded-for')));
+  // Updated Terms/Privacy must be accepted before using the service, while
+  // account settings, security/data-rights endpoints stay reachable.
+  const path = c.req.path;
+  const termsExempt =
+    path === '/api/me' ||
+    path === '/api/me/terms' ||
+    path === '/api/me/export' ||
+    path === '/api/me/password' ||
+    path === '/api/me/email' ||
+    path === '/api/me/recovery-codes' ||
+    path.startsWith('/api/me/sessions') ||
+    path.startsWith('/api/push/');
+  if (user.terms_version !== LEGAL_VERSION && !termsExempt) throw forbidden('auth.terms_required');
+  if (user.show_last_seen) void touchLastSeen(user.id).catch(() => undefined);
   await next();
 });
 
@@ -238,10 +272,11 @@ function assertWithinMessageLimits(user: UserRow): Array<[string, number, number
 }
 
 async function authPayload(user: UserRow, userAgent: string) {
+  const refresh = await issueRefreshToken(user.id, userAgent);
   return {
     user: userToMe(user),
-    accessToken: signAccessToken(user.id, user.session_epoch),
-    refreshToken: await issueRefreshToken(user.id, userAgent),
+    accessToken: signAccessToken(user.id, user.session_epoch, refresh.sessionId),
+    refreshToken: refresh.token,
   };
 }
 
@@ -286,30 +321,46 @@ api.get('/api/health', (c) => c.json({ ok: true }));
 // --- Auth ---------------------------------------------------------------------
 
 const credentialsSchema = z.object({ username: z.string().trim(), password: z.string() });
+const registerSchema = credentialsSchema.extend({
+  email: z.string().optional(),
+  acceptTerms: z.boolean().optional(),
+});
 
 api.post('/api/auth/register', async (c) => {
   const ip = clientIp(c.req.header('x-forwarded-for'));
   if (!withinLimit(`register:${ip}`, 10, 3600_000)) throw tooMany('auth.register_rate_limited');
   // Count every attempt (even failed/duplicate ones) before the expensive hash, to stop CPU abuse.
   recordHit(`register:${ip}`);
-  const body = parseBody(credentialsSchema, await jsonBody(c));
+  const body = parseBody(registerSchema, await jsonBody(c));
   validateUsername(body.username);
   validatePassword(body.password);
+  // Terms + Privacy acceptance is required before we store any personal data.
+  if (body.acceptTerms !== true) throw badRequest('auth.terms_required');
+  let email: string | null = null;
+  if (body.email && body.email.trim() !== '') {
+    if (!isValidEmail(body.email)) throw badRequest('auth.email_invalid');
+    email = normalizeEmail(body.email);
+  }
 
   const passwordHash = await hashPassword(body.password);
   let user: UserRow;
   try {
     const row = await one<UserRow>(
-      `INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING *`,
-      [body.username, passwordHash],
+      `INSERT INTO users (username, password_hash, email, terms_version, terms_accepted_at)
+       VALUES ($1, $2, $3, $4, NOW()) RETURNING *`,
+      [body.username, passwordHash, email, LEGAL_VERSION],
     );
     user = row as UserRow;
   } catch (err) {
-    if ((err as { code?: string }).code === '23505') throw conflict('auth.username_taken');
+    if ((err as { code?: string }).code === '23505') {
+      const constraint = (err as { constraint?: string }).constraint;
+      throw conflict(constraint === 'users_email_lower_idx' ? 'auth.email_taken' : 'auth.username_taken');
+    }
     throw err;
   }
   c.set('ip', ip);
-  return c.json(await authPayload(user, userAgentOf(c)), 201);
+  const recoveryCodes = await issueRecoveryCodes(user.id);
+  return c.json({ ...(await authPayload(user, userAgentOf(c))), recoveryCodes }, 201);
 });
 
 api.post('/api/auth/login', async (c) => {
@@ -342,15 +393,99 @@ api.post('/api/auth/refresh', async (c) => {
   if (!user) throw unauthorized('auth.session_expired');
   return c.json({
     user: userToMe(user),
-    accessToken: signAccessToken(user.id, user.session_epoch),
+    accessToken: signAccessToken(user.id, user.session_epoch, rotated.sessionId),
     refreshToken: rotated.refreshToken,
   });
 });
 
 api.post('/api/auth/logout', async (c) => {
   const body = parseBody(z.object({ refreshToken: z.string().min(10) }), await jsonBody(c));
-  await revokeRefreshToken(body.refreshToken);
+  const revoked = await revokeRefreshToken(body.refreshToken);
+  if (revoked) disconnectSession(revoked.userId, revoked.sessionId);
   return c.json({ ok: true });
+});
+
+const recoverSchema = z.object({
+  username: z.string().trim(),
+  code: z.string(),
+  newPassword: z.string(),
+});
+
+api.post('/api/auth/recover', async (c) => {
+  const ip = clientIp(c.req.header('x-forwarded-for'));
+  const body = parseBody(recoverSchema, await jsonBody(c));
+  const username = body.username;
+  if (username === '' || body.code.trim() === '' || body.newPassword === '') {
+    throw badRequest('auth.missing_credentials');
+  }
+  validatePassword(body.newPassword);
+  const userKey = username.toLowerCase();
+  if (!withinLimit(`recover-ip:${ip}`, 20, 900_000) || !withinLimit(`recover-user:${userKey}`, 8, 900_000)) {
+    throw tooMany('auth.too_many_attempts');
+  }
+  recordHit(`recover-ip:${ip}`);
+  recordHit(`recover-user:${userKey}`);
+  // Always hash before touching the DB so unknown usernames take the same path.
+  const passwordHash = await hashPassword(body.newPassword);
+  const updated = await recoverAccountWithCode(username, body.code, passwordHash);
+  if (!updated) throw unauthorized('auth.invalid_recovery_code');
+  clearLoginFailures(username);
+  disconnectUser(updated.id);
+  return c.json(await authPayload(updated, userAgentOf(c)));
+});
+
+api.post('/api/auth/recover/request', async (c) => {
+  const ip = clientIp(c.req.header('x-forwarded-for'));
+  const body = parseBody(z.object({ identifier: z.string().trim() }), await jsonBody(c));
+  const identifier = body.identifier;
+  if (identifier === '') throw badRequest('auth.missing_credentials');
+  const userKey = identifier.toLowerCase();
+  if (!withinLimit(`recover-mail-ip:${ip}`, 15, 900_000) || !withinLimit(`recover-mail-user:${userKey}`, 4, 900_000)) {
+    throw tooMany('auth.too_many_attempts');
+  }
+  recordHit(`recover-mail-ip:${ip}`);
+  recordHit(`recover-mail-user:${userKey}`);
+  const user = await findUserByIdentifier(identifier);
+  if (user?.email) {
+    const email = user.email;
+    // Issue + send off the response path so unknown identifiers and accounts
+    // without email take the same time and cannot be distinguished.
+    void (async () => {
+      try {
+        const code = await issueEmailRecoveryCode(user);
+        if (code) await sendRecoveryCodeEmail(email, user.username, code);
+      } catch (err) {
+        console.error('[mail] recovery email failed:', (err as Error).message);
+      }
+    })();
+  }
+  // Always the same answer so the endpoint cannot be used to discover emails/usernames.
+  return c.json({ ok: true });
+});
+
+api.post('/api/auth/recover/email', async (c) => {
+  const ip = clientIp(c.req.header('x-forwarded-for'));
+  const body = parseBody(
+    z.object({ identifier: z.string().trim(), code: z.string(), newPassword: z.string() }),
+    await jsonBody(c),
+  );
+  const identifier = body.identifier;
+  if (identifier === '' || body.code.trim() === '' || body.newPassword === '') {
+    throw badRequest('auth.missing_credentials');
+  }
+  validatePassword(body.newPassword);
+  const userKey = identifier.toLowerCase();
+  if (!withinLimit(`recover-email-ip:${ip}`, 20, 900_000) || !withinLimit(`recover-email-user:${userKey}`, 8, 900_000)) {
+    throw tooMany('auth.too_many_attempts');
+  }
+  recordHit(`recover-email-ip:${ip}`);
+  recordHit(`recover-email-user:${userKey}`);
+  const passwordHash = await hashPassword(body.newPassword);
+  const updated = await recoverAccountWithEmailCode(identifier, body.code, passwordHash);
+  if (!updated) throw unauthorized('auth.invalid_email_code');
+  clearLoginFailures(updated.username);
+  disconnectUser(updated.id);
+  return c.json(await authPayload(updated, userAgentOf(c)));
 });
 
 // --- Me -----------------------------------------------------------------------
@@ -364,6 +499,7 @@ const patchMeSchema = z.object({
   notifyMessages: z.boolean().optional(),
   notifyPigeon: z.boolean().optional(),
   readReceipts: z.boolean().optional(),
+  showLastSeen: z.boolean().optional(),
   locale: z.string().optional(),
 });
 
@@ -397,6 +533,16 @@ api.patch('/api/me', async (c) => {
   if (body.readReceipts !== undefined) {
     await exec('UPDATE users SET read_receipts = $1 WHERE id = $2', [body.readReceipts, user.id]);
   }
+  if (body.showLastSeen !== undefined) {
+    // Turning visibility off also erases the stored timestamp (data minimisation).
+    await exec(
+      `UPDATE users
+          SET show_last_seen = $1,
+              last_seen_at = CASE WHEN $1 THEN NOW() ELSE NULL END
+        WHERE id = $2`,
+      [body.showLastSeen, user.id],
+    );
+  }
   if (body.locale !== undefined) {
     if (!(LOCALES as readonly string[]).includes(body.locale)) throw badRequest('validation.invalid');
     await exec('UPDATE users SET locale = $1 WHERE id = $2', [body.locale, user.id]);
@@ -424,11 +570,220 @@ api.post('/api/me/password', async (c) => {
   );
   await revokeAllRefreshTokens(user.id);
   disconnectUser(user.id);
+  const refresh = await issueRefreshToken(user.id, userAgentOf(c));
   return c.json({
     user: userToMe(updated as UserRow),
-    accessToken: signAccessToken(user.id, (updated as UserRow).session_epoch),
-    refreshToken: await issueRefreshToken(user.id, userAgentOf(c)),
+    accessToken: signAccessToken(user.id, (updated as UserRow).session_epoch, refresh.sessionId),
+    refreshToken: refresh.token,
   });
+});
+
+api.post('/api/me/email', async (c) => {
+  const user = c.get('user');
+  const body = parseBody(
+    z.object({ email: z.string(), password: z.string() }),
+    await jsonBody(c),
+  );
+  if (!withinLimit(`emailchange:${user.id}`, 5, 900_000)) throw tooMany('auth.too_many_attempts');
+  recordHit(`emailchange:${user.id}`);
+  if (!(await verifyPassword(body.password, user.password_hash))) {
+    throw badRequest('auth.password_wrong');
+  }
+  let email: string | null = null;
+  if (body.email.trim() !== '') {
+    if (!isValidEmail(body.email)) throw badRequest('auth.email_invalid');
+    email = normalizeEmail(body.email);
+  }
+  try {
+    await exec('UPDATE users SET email = $1 WHERE id = $2', [email, user.id]);
+  } catch (err) {
+    if ((err as { code?: string }).code === '23505') throw conflict('auth.email_taken');
+    throw err;
+  }
+  await exec("DELETE FROM email_codes WHERE user_id = $1 AND purpose = 'recover' AND used_at IS NULL", [user.id]);
+  const fresh = await findUserById(user.id);
+  return c.json({ user: userToMe(fresh as UserRow) });
+});
+
+api.post('/api/me/terms', async (c) => {
+  const user = c.get('user');
+  parseBody(z.object({ accept: z.literal(true) }), await jsonBody(c));
+  const updated = await one<UserRow>(
+    'UPDATE users SET terms_version = $1, terms_accepted_at = NOW() WHERE id = $2 RETURNING *',
+    [LEGAL_VERSION, user.id],
+  );
+  return c.json({ user: userToMe(updated as UserRow) });
+});
+
+api.get('/api/me/sessions', async (c) => {
+  const user = c.get('user');
+  const sessionId = c.get('sessionId');
+  const rows = await query<{ id: number; user_agent: string; created_at: Date; last_used_at: Date }>(
+    `SELECT id, user_agent, created_at, last_used_at
+       FROM refresh_tokens
+      WHERE user_id = $1 AND expires_at > NOW()
+      ORDER BY last_used_at DESC`,
+    [user.id],
+  );
+  const sessions: SessionInfo[] = rows.map((row) => ({
+    id: row.id,
+    userAgent: row.user_agent,
+    createdAt: toIsoRequired(row.created_at),
+    lastUsedAt: toIsoRequired(row.last_used_at),
+    current: row.id === sessionId,
+  }));
+  return c.json({ sessions });
+});
+
+api.delete('/api/me/sessions/:id', async (c) => {
+  const user = c.get('user');
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) throw badRequest('validation.invalid');
+  const result = await exec('DELETE FROM refresh_tokens WHERE id = $1 AND user_id = $2', [id, user.id]);
+  const removed = (result.rowCount ?? 0) > 0;
+  if (removed) disconnectSession(user.id, id);
+  return c.json({ ok: true, current: removed && id === c.get('sessionId') });
+});
+
+api.post('/api/me/sessions/revoke-others', async (c) => {
+  const user = c.get('user');
+  const sessionId = c.get('sessionId');
+  // Legacy tokens without a session id must refresh first: otherwise we would
+  // delete every session including the caller's.
+  if (sessionId === null) throw unauthorized('auth.session_expired');
+  const removed = await query<{ id: number }>(
+    'DELETE FROM refresh_tokens WHERE user_id = $1 AND id <> $2 RETURNING id',
+    [user.id, sessionId],
+  );
+  for (const row of removed) disconnectSession(user.id, row.id);
+  return c.json({ ok: true });
+});
+
+// GDPR art. 15/20: everything tied to the account, as downloadable JSON.
+api.get('/api/me/export', async (c) => {
+  const user = c.get('user');
+  const messages = await query<{
+    id: number; chat_id: number; content: string; sticker: string | null;
+    created_at: Date; updated_at: Date; edited_at: Date | null;
+    deleted_at: Date | null; expires_at: Date | null;
+  }>(
+    `SELECT id, chat_id, content, sticker, created_at, updated_at, edited_at, deleted_at, expires_at
+       FROM messages WHERE user_id = $1 ORDER BY id`,
+    [user.id],
+  );
+  const bookmarks = await query<{ partner: string; content: string; sticker: string | null; created_at: Date }>(
+    `SELECT partner.username AS partner, m.content, m.sticker, m.created_at
+       FROM message_bookmarks mb
+       JOIN messages m ON m.id = mb.message_id
+       JOIN chats c ON c.id = m.chat_id
+       JOIN users partner ON partner.id = CASE WHEN c.user_a_id = $1 THEN c.user_b_id ELSE c.user_a_id END
+      WHERE mb.user_id = $1 ORDER BY mb.created_at`,
+    [user.id],
+  );
+  const blocks = await query<{ username: string; created_at: Date }>(
+    `SELECT u.username, b.created_at
+       FROM blocks b JOIN users u ON u.id = b.blocked_id
+      WHERE b.blocker_id = $1 ORDER BY b.created_at`,
+    [user.id],
+  );
+  const reports = await query<{ reason: string; details: string; status: string; created_at: Date }>(
+    'SELECT reason, details, status, created_at FROM reports WHERE reporter_id = $1 ORDER BY id',
+    [user.id],
+  );
+  const pigeons = await query<{
+    name: string | null; personality: string | null; color: string; eyes: string | null;
+    food: string; accessories: string | null; hunger: number; stage: string; created_at: Date;
+  }>(
+    `SELECT name, personality, color, eyes, food, accessories, hunger, stage, created_at
+       FROM pigeons WHERE requested_by = $1 ORDER BY id`,
+    [user.id],
+  );
+  const sessions = await query<{ user_agent: string; created_at: Date; last_used_at: Date; expires_at: Date }>(
+    `SELECT user_agent, created_at, last_used_at, expires_at
+       FROM refresh_tokens WHERE user_id = $1 ORDER BY created_at`,
+    [user.id],
+  );
+
+  c.header('content-disposition', `attachment; filename="pigeon-export-${user.username}.json"`);
+  return c.json({
+    format: 'pigeon-account-export',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    account: {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      avatarEmoji: user.avatar_emoji,
+      avatarColor: user.avatar_color,
+      locale: user.locale,
+      createdAt: toIsoRequired(user.created_at),
+      termsVersion: user.terms_version,
+      termsAcceptedAt: user.terms_accepted_at ? toIsoRequired(user.terms_accepted_at) : null,
+      lastSeenAt: user.last_seen_at ? toIsoRequired(user.last_seen_at) : null,
+      preferences: {
+        notifyMessages: user.notify_messages,
+        notifyPigeon: user.notify_pigeon,
+        readReceipts: user.read_receipts,
+        showLastSeen: user.show_last_seen,
+      },
+    },
+    sessions: sessions.map((s) => ({
+      userAgent: s.user_agent,
+      createdAt: toIsoRequired(s.created_at),
+      lastUsedAt: toIsoRequired(s.last_used_at),
+      expiresAt: toIsoRequired(s.expires_at),
+    })),
+    messages: messages.map((m) => ({
+      id: m.id,
+      chatId: m.chat_id,
+      content: m.content,
+      sticker: m.sticker,
+      createdAt: toIsoRequired(m.created_at),
+      updatedAt: toIsoRequired(m.updated_at),
+      editedAt: m.edited_at ? toIsoRequired(m.edited_at) : null,
+      deletedAt: m.deleted_at ? toIsoRequired(m.deleted_at) : null,
+      expiresAt: m.expires_at ? toIsoRequired(m.expires_at) : null,
+    })),
+    bookmarks: bookmarks.map((b) => ({
+      partner: b.partner,
+      content: b.content,
+      sticker: b.sticker,
+      createdAt: toIsoRequired(b.created_at),
+    })),
+    blockedUsers: blocks.map((b) => ({ username: b.username, createdAt: toIsoRequired(b.created_at) })),
+    reports: reports.map((r) => ({
+      reason: r.reason,
+      details: r.details,
+      status: r.status,
+      createdAt: toIsoRequired(r.created_at),
+    })),
+    pigeons: pigeons.map((p) => ({
+      name: p.name,
+      personality: p.personality,
+      stage: p.stage,
+      style: { color: p.color, eyes: p.eyes, food: p.food, accessories: p.accessories },
+      hunger: p.hunger,
+      createdAt: toIsoRequired(p.created_at),
+    })),
+  });
+});
+
+api.get('/api/me/recovery-codes', async (c) => {
+  const user = c.get('user');
+  return c.json(await recoveryCodeStatus(user.id));
+});
+
+api.post('/api/me/recovery-codes', async (c) => {
+  const user = c.get('user');
+  const body = parseBody(z.object({ password: z.string() }), await jsonBody(c));
+  if (!withinLimit(`recoverygen:${user.id}`, 5, 900_000)) throw tooMany('auth.too_many_attempts');
+  recordHit(`recoverygen:${user.id}`);
+  if (!(await verifyPassword(body.password, user.password_hash))) {
+    throw badRequest('auth.password_wrong');
+  }
+  const codes = await issueRecoveryCodes(user.id);
+  const status = await recoveryCodeStatus(user.id);
+  return c.json({ ...status, codes });
 });
 
 api.delete('/api/me', async (c) => {
@@ -475,14 +830,18 @@ api.get('/api/me/bookmarks', async (c) => {
 
 api.post('/api/push/token', async (c) => {
   const user = c.get('user');
+  const sessionId = c.get('sessionId');
   const body = parseBody(
     z.object({ token: z.string().trim().min(8).max(255), platform: z.string().max(16).optional() }),
     await jsonBody(c),
   );
   await exec(
-    `INSERT INTO push_tokens (user_id, token, platform) VALUES ($1, $2, $3)
-     ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform, updated_at = NOW()`,
-    [user.id, body.token, body.platform ?? 'unknown'],
+    `INSERT INTO push_tokens (user_id, token, platform, session_id)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (token) DO UPDATE
+       SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform,
+           session_id = EXCLUDED.session_id, updated_at = NOW()`,
+    [user.id, body.token, body.platform ?? 'unknown', sessionId],
   );
   return c.json({ ok: true });
 });
@@ -902,6 +1261,7 @@ api.post('/api/chats/:id/block', async (c) => {
     'INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
     [user.id, partner.id],
   );
+  if (await releasePendingPigeon(chat.id)) await emitPigeon(chat);
   emitChatUpdated(chat);
   return c.json({ ok: true });
 });
@@ -938,7 +1298,13 @@ api.post('/api/chats/:id/report', async (c) => {
 const pigeonSchema = z.object({
   action: z.enum(['request', 'accept', 'decline', 'cancel', 'feed', 'style']),
   style: z.record(z.string(), z.unknown()).optional(),
+  poolId: z.number().int().positive().optional(),
 }).passthrough();
+
+// The shared dovecote is global: every logged-in user sees the same candidates.
+api.get('/api/dovecote', async (c) => {
+  return c.json({ pigeons: await listDovecote() });
+});
 
 api.post('/api/chats/:id/pigeon', async (c) => {
   const user = c.get('user');
@@ -946,7 +1312,7 @@ api.post('/api/chats/:id/pigeon', async (c) => {
   const body = parseBody(pigeonSchema, await jsonBody(c));
   switch (body.action) {
     case 'request':
-      await requestPigeon(chatId, user.id);
+      await requestPigeon(chatId, user.id, body.poolId);
       break;
     case 'accept':
       await acceptPigeon(chatId, user.id);

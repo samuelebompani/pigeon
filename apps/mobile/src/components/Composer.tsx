@@ -194,7 +194,7 @@ const styles = StyleSheet.create({
   },
   input: {
     fontFamily: fonts.regular,
-    fontSize: 15,
+    fontSize: Platform.OS === 'web' ? 16 : 15,
     lineHeight: 20,
     color: colors.textStrong,
     paddingTop: 9,

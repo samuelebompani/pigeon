@@ -29,4 +29,11 @@ export const config = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  // SMTP for recovery emails. When unset, codes are logged to the server console (dev).
+  smtpHost: env('SMTP_HOST', ''),
+  smtpPort: Number(env('SMTP_PORT', '587')),
+  smtpSecure: env('SMTP_SECURE', 'false') === 'true',
+  smtpUser: env('SMTP_USER', ''),
+  smtpPass: env('SMTP_PASS', ''),
+  smtpFrom: env('SMTP_FROM', 'Pigeon <no-reply@pigeon.local>'),
 };

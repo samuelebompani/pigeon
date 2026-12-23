@@ -4,13 +4,14 @@ import type { ClientEvent, ServerEvent } from '@pigeon/shared';
 export type Conn = {
   ws: WebSocket;
   userId: number;
+  sessionId: number | null;
   focusChatId: number | null;
 };
 
 const conns = new Set<Conn>();
 
-export function addConnection(ws: WebSocket, userId: number): Conn {
-  const conn: Conn = { ws, userId, focusChatId: null };
+export function addConnection(ws: WebSocket, userId: number, sessionId: number | null = null): Conn {
+  const conn: Conn = { ws, userId, sessionId, focusChatId: null };
   conns.add(conn);
   ws.on('close', () => conns.delete(conn));
   ws.on('error', () => conns.delete(conn));
@@ -69,6 +70,19 @@ export function isUserFocusedOn(userId: number, chatId: number): boolean {
 export function disconnectUser(userId: number): void {
   for (const conn of [...conns]) {
     if (conn.userId !== userId) continue;
+    conns.delete(conn);
+    try {
+      conn.ws.close(4001, 'session revoked');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** Closes the live sockets opened with a specific session token. */
+export function disconnectSession(userId: number, sessionId: number): void {
+  for (const conn of [...conns]) {
+    if (conn.userId !== userId || conn.sessionId !== sessionId) continue;
     conns.delete(conn);
     try {
       conn.ws.close(4001, 'session revoked');

@@ -9,14 +9,16 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import * as Notifications from 'expo-notifications';
-import * as Device from 'expo-device';
-import Constants from 'expo-constants';
+import * as Clipboard from 'expo-clipboard';
 import {
   AVATAR_COLORS,
   AVATAR_IDS,
   normalizeAvatarId,
   type BookmarkItem,
+  type Me,
+  type RecoveryCodesPayload,
+  type RecoveryCodesStatus,
+  type SessionInfo,
   type SessionPayload,
 } from '@pigeon/shared';
 import { Screen } from '../../../src/components/Screen';
@@ -26,14 +28,44 @@ import { Avatar } from '../../../src/components/Avatar';
 import { Button } from '../../../src/components/Button';
 import { Field } from '../../../src/components/Field';
 import { KeyboardScrollView } from '../../../src/components/KeyboardScrollView';
+import { RecoveryCodeList } from '../../../src/components/RecoveryCodeList';
+import { Sheet } from '../../../src/components/Sheet';
 import { LangToggle } from '../../../src/components/AuthShell';
-import { api } from '../../../src/api';
+import { api, getApiSession } from '../../../src/api';
 import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { useToast } from '../../../src/toast';
-import { getStoredPushToken, savePushToken } from '../../../src/push';
+import { enablePushOnDevice, getStoredPushToken } from '../../../src/push';
 import { colors, fonts, radius } from '../../../src/theme';
-import { formatTime } from '../../../src/format';
+import { formatTime, formatListTime } from '../../../src/format';
+
+/** Short human label for a stored user-agent string ("Chrome · Linux"). */
+function deviceLabel(userAgent: string, fallback: string): string {
+  if (!userAgent) return fallback;
+  const os = /Android/i.test(userAgent)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(userAgent)
+      ? 'iOS'
+      : /Windows/i.test(userAgent)
+        ? 'Windows'
+        : /Macintosh|Mac OS X/i.test(userAgent)
+          ? 'macOS'
+          : /Linux/i.test(userAgent)
+            ? 'Linux'
+            : '';
+  const client = /Edg\//i.test(userAgent)
+    ? 'Edge'
+    : /Chrome\//i.test(userAgent)
+      ? 'Chrome'
+      : /Firefox\//i.test(userAgent)
+        ? 'Firefox'
+        : /Safari\//i.test(userAgent)
+          ? 'Safari'
+          : /okhttp|Dart|CFNetwork|Expo/i.test(userAgent)
+            ? 'App Pigeon'
+            : '';
+  return [client, os].filter(Boolean).join(' · ') || userAgent.slice(0, 40);
+}
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -57,6 +89,27 @@ export default function ProfileScreen() {
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [bookmarksLoaded, setBookmarksLoaded] = useState(false);
   const [bookmarksError, setBookmarksError] = useState<string | null>(null);
+
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailBusy, setEmailBusy] = useState(false);
+
+  const [termsBusy, setTermsBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionBusy, setSessionBusy] = useState<number | 'others' | null>(null);
+
+  const [recoveryStatus, setRecoveryStatus] = useState<RecoveryCodesStatus | null>(null);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryPassword, setRecoveryPassword] = useState('');
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
 
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -97,11 +150,188 @@ export default function ProfileScreen() {
     }
   }, [errorText]);
 
+  const loadRecoveryStatus = useCallback(async () => {
+    try {
+      const status = await api<RecoveryCodesStatus>('/api/me/recovery-codes');
+      setRecoveryStatus(status);
+    } catch {
+      // non-blocking: the security section still works without the count
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       void loadBookmarks();
-    }, [loadBookmarks]),
+      void loadRecoveryStatus();
+    }, [loadBookmarks, loadRecoveryStatus]),
   );
+
+  const openEmailSheet = () => {
+    setRecoveryEmail(user?.email ?? '');
+    setEmailPassword('');
+    setEmailError(null);
+    setEmailOpen(true);
+  };
+
+  const closeEmailSheet = () => {
+    setEmailOpen(false);
+    setEmailPassword('');
+    setEmailError(null);
+  };
+
+  const updateRecoveryEmail = async () => {
+    if (emailBusy) return;
+    if (!emailPassword) {
+      setEmailError(t('error.auth.missing_credentials'));
+      return;
+    }
+    setEmailBusy(true);
+    setEmailError(null);
+    try {
+      const payload = await api<{ user: Me }>('/api/me/email', {
+        method: 'POST',
+        body: { email: recoveryEmail.trim(), password: emailPassword },
+      });
+      const current = getApiSession() ?? session;
+      if (current) await applySession({ ...current, user: payload.user });
+      showToast(t('profile.recoveryEmailUpdated'), { tone: 'success' });
+      setEmailOpen(false);
+      setEmailPassword('');
+      setEmailError(null);
+    } catch (err) {
+      setEmailError(errorText(err));
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  const acceptTerms = async () => {
+    if (termsBusy) return;
+    setTermsBusy(true);
+    try {
+      const payload = await api<{ user: Me }>('/api/me/terms', {
+        method: 'POST',
+        body: { accept: true },
+      });
+      const current = getApiSession() ?? session;
+      if (current) await applySession({ ...current, user: payload.user });
+      showToast(t('profile.termsAccepted'), { tone: 'success' });
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    } finally {
+      setTermsBusy(false);
+    }
+  };
+
+  const openSessionsSheet = async () => {
+    setSessionsOpen(true);
+    setSessionsLoading(true);
+    setSessionsError(null);
+    try {
+      const { sessions: list } = await api<{ sessions: SessionInfo[] }>('/api/me/sessions');
+      setSessions(list);
+    } catch (err) {
+      setSessionsError(errorText(err));
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  const revokeSession = async (id: number) => {
+    if (sessionBusy !== null) return;
+    setSessionBusy(id);
+    try {
+      const result = await api<{ ok: boolean; current: boolean }>(`/api/me/sessions/${id}`, {
+        method: 'DELETE',
+      });
+      if (result.current) {
+        setSessionsOpen(false);
+        await logout();
+        router.replace('/login' as never);
+        return;
+      }
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    } finally {
+      setSessionBusy(null);
+    }
+  };
+
+  const revokeOtherSessions = async () => {
+    if (sessionBusy !== null) return;
+    setSessionBusy('others');
+    try {
+      await api('/api/me/sessions/revoke-others', { method: 'POST' });
+      setSessions((prev) => prev.filter((s) => s.current));
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    } finally {
+      setSessionBusy(null);
+    }
+  };
+
+  const exportData = async () => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    try {
+      const data = await api<Record<string, unknown>>('/api/me/export');
+      const json = JSON.stringify(data, null, 2);
+      if (Platform.OS === 'web') {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `pigeon-export-${user?.username ?? 'account'}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else {
+        await Clipboard.setStringAsync(json);
+        showToast(t('profile.exportCopied'), { tone: 'success' });
+      }
+    } catch (err) {
+      showToast(errorText(err), { tone: 'error' });
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const openRecoverySheet = () => {
+    setRecoveryPassword('');
+    setRecoveryError(null);
+    setNewRecoveryCodes(null);
+    setRecoveryOpen(true);
+  };
+
+  const closeRecoverySheet = () => {
+    setRecoveryOpen(false);
+    setRecoveryPassword('');
+    setRecoveryError(null);
+    setNewRecoveryCodes(null);
+  };
+
+  const generateRecoveryCodes = async () => {
+    if (recoveryBusy) return;
+    if (!recoveryPassword) {
+      setRecoveryError(t('error.auth.missing_credentials'));
+      return;
+    }
+    setRecoveryBusy(true);
+    setRecoveryError(null);
+    try {
+      const payload = await api<RecoveryCodesPayload>('/api/me/recovery-codes', {
+        method: 'POST',
+        body: { password: recoveryPassword },
+      });
+      setNewRecoveryCodes(payload.codes);
+      setRecoveryStatus({ total: payload.total, remaining: payload.remaining, createdAt: payload.createdAt });
+      setRecoveryPassword('');
+    } catch (err) {
+      setRecoveryError(errorText(err));
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
 
   if (!user) return null;
 
@@ -133,7 +363,7 @@ export default function ProfileScreen() {
   };
 
   const togglePref = async (
-    field: 'notifyMessages' | 'notifyPigeon' | 'readReceipts',
+    field: 'notifyMessages' | 'notifyPigeon' | 'readReceipts' | 'showLastSeen',
     value: boolean,
   ) => {
     setPrefBusy(field);
@@ -166,39 +396,15 @@ export default function ProfileScreen() {
       }
 
       // Native: ask for permission and register the Expo push token with the server.
-      if (!Device.isDevice) {
-        showToast(t('profile.pushMobileOnly'), { tone: 'error' });
-        return;
-      }
-      if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync('default', {
-          name: 'Pigeon',
-          importance: Notifications.AndroidImportance.HIGH,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#4a6b83',
-        });
-      }
-      const existing = await Notifications.getPermissionsAsync();
-      let status = existing.status;
-      if (status !== 'granted') {
-        const requested = await Notifications.requestPermissionsAsync();
-        status = requested.status;
-      }
-      if (status !== 'granted') {
+      const result = await enablePushOnDevice();
+      if (result === 'enabled') {
+        setPushEnabled(true);
+        showToast(t('profile.pushEnabled'), { tone: 'success' });
+      } else if (result === 'denied') {
         showToast(t('profile.pushDenied'), { tone: 'error' });
-        return;
+      } else {
+        showToast(t('profile.pushMobileOnly'), { tone: 'error' });
       }
-      const projectId =
-        Constants.expoConfig?.extra?.eas?.projectId ??
-        (Constants as unknown as { easConfig?: { projectId?: string } }).easConfig?.projectId;
-      if (!projectId) {
-        showToast(t('profile.pushNeedsBuild'), { tone: 'error' });
-        return;
-      }
-      const token = await Notifications.getExpoPushTokenAsync({ projectId });
-      await savePushToken(token.data);
-      setPushEnabled(true);
-      showToast(t('profile.pushEnabled'), { tone: 'success' });
     } catch (err) {
       showToast(errorText(err), { tone: 'error' });
     } finally {
@@ -488,6 +694,17 @@ export default function ProfileScreen() {
             />
           </View>
           <Text style={styles.mutedSmall}>{t('profile.readReceiptsNote')}</Text>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>{t('profile.lastSeen')}</Text>
+            <Switch
+              value={user.showLastSeen}
+              disabled={prefBusy !== null}
+              onValueChange={(value) => togglePref('showLastSeen', value)}
+              trackColor={{ false: colors.surface3, true: colors.primary }}
+              thumbColor={colors.surface}
+            />
+          </View>
+          <Text style={styles.mutedSmall}>{t('profile.lastSeenNote')}</Text>
         </View>
 
         {/* Bookmarks */}
@@ -528,6 +745,137 @@ export default function ProfileScreen() {
         {/* Security */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{t('profile.security')}</Text>
+
+          {user.needsTermsAcceptance ? (
+            <View style={[styles.recoveryBox, styles.termsBox]}>
+              <Text style={styles.recoveryTitle}>{t('profile.terms')}</Text>
+              <Text style={styles.mutedSmall}>{t('profile.termsOutdated')}</Text>
+              <Button
+                title={t('profile.termsAccept')}
+                size="sm"
+                loading={termsBusy}
+                onPress={() => void acceptTerms()}
+                fullWidth
+              />
+            </View>
+          ) : null}
+
+          <View style={styles.recoveryBox}>
+            <View style={styles.recoveryHead}>
+              <View style={styles.recoveryIcon}>
+                <Ionicons name="mail-outline" size={18} color={colors.primaryDeep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.recoveryTitle}>{t('profile.recoveryEmail')}</Text>
+                <Text
+                  style={[
+                    styles.recoveryState,
+                    user.email ? styles.recoveryStateOk : styles.recoveryStateWarn,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {user.email ?? t('profile.recoveryEmailNone')}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.mutedSmall}>{t('profile.recoveryEmailHint')}</Text>
+            <Button
+              title={user.email ? t('profile.recoveryEmailChange') : t('profile.recoveryEmailSet')}
+              variant={user.email ? 'secondary' : 'primary'}
+              size="sm"
+              onPress={openEmailSheet}
+              fullWidth
+            />
+          </View>
+
+          <View style={styles.recoveryBox}>
+            <View style={styles.recoveryHead}>
+              <View style={styles.recoveryIcon}>
+                <Ionicons name="key-outline" size={18} color={colors.primaryDeep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.recoveryTitle}>{t('profile.recoveryCodes')}</Text>
+                <Text
+                  style={[
+                    styles.recoveryState,
+                    recoveryStatus && recoveryStatus.remaining > 0
+                      ? styles.recoveryStateOk
+                      : styles.recoveryStateWarn,
+                  ]}
+                >
+                  {recoveryStatus === null
+                    ? t('common.loading')
+                    : recoveryStatus.total > 0
+                      ? t('profile.recoveryRemaining', {
+                          remaining: recoveryStatus.remaining,
+                          total: recoveryStatus.total,
+                        })
+                      : t('profile.recoveryNone')}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.mutedSmall}>{t('profile.recoveryHint')}</Text>
+            <Button
+              title={
+                recoveryStatus && recoveryStatus.total > 0
+                  ? t('profile.recoveryRegenerate')
+                  : t('profile.recoveryGenerate')
+              }
+              variant={recoveryStatus && recoveryStatus.remaining > 0 ? 'secondary' : 'primary'}
+              size="sm"
+              onPress={openRecoverySheet}
+              fullWidth
+            />
+          </View>
+
+          <View style={styles.recoveryBox}>
+            <View style={styles.recoveryHead}>
+              <View style={styles.recoveryIcon}>
+                <Ionicons name="phone-portrait-outline" size={18} color={colors.primaryDeep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.recoveryTitle}>{t('profile.sessions')}</Text>
+                <Text style={styles.mutedSmall}>{t('profile.sessionsHint')}</Text>
+              </View>
+            </View>
+            <Button
+              title={t('profile.sessionsOpen')}
+              variant="secondary"
+              size="sm"
+              onPress={() => void openSessionsSheet()}
+              fullWidth
+            />
+          </View>
+
+          <View style={styles.recoveryBox}>
+            <View style={styles.recoveryHead}>
+              <View style={styles.recoveryIcon}>
+                <Ionicons name="download-outline" size={18} color={colors.primaryDeep} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.recoveryTitle}>{t('profile.exportData')}</Text>
+                <Text style={styles.mutedSmall}>{t('profile.exportHint')}</Text>
+              </View>
+            </View>
+            <Button
+              title={t('profile.exportData')}
+              variant="secondary"
+              size="sm"
+              loading={exportBusy}
+              onPress={() => void exportData()}
+              fullWidth
+            />
+          </View>
+
+          <Button
+            title={t('profile.terms')}
+            variant="ghost"
+            size="sm"
+            onPress={() => router.push('/legal' as never)}
+            left={<Ionicons name="document-text-outline" size={16} color={colors.textStrong} />}
+            fullWidth
+          />
+
           <Text style={styles.subLabel}>{t('profile.changePassword')}</Text>
           <Field
             label={t('profile.currentPassword')}
@@ -615,6 +963,116 @@ export default function ProfileScreen() {
         />
         <View style={{ height: 24 }} />
       </KeyboardScrollView>
+
+      <Sheet visible={emailOpen} onClose={closeEmailSheet} title={t('profile.recoveryEmail')}>
+        <View style={{ gap: 10 }}>
+          <Text style={styles.mutedSmall}>{t('profile.recoveryEmailPrompt')}</Text>
+          <Field
+            label={t('auth.email')}
+            value={recoveryEmail}
+            onChangeText={setRecoveryEmail}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="email-address"
+            autoComplete="email"
+            placeholder="nome@esempio.it"
+          />
+          <Field
+            label={t('profile.currentPassword')}
+            value={emailPassword}
+            onChangeText={setEmailPassword}
+            secureTextEntry
+            autoCapitalize="none"
+            autoComplete="current-password"
+            error={emailError}
+            onSubmitEditing={() => void updateRecoveryEmail()}
+          />
+          <Button title={t('common.save')} onPress={() => void updateRecoveryEmail()} loading={emailBusy} fullWidth />
+        </View>
+      </Sheet>
+
+      <Sheet visible={sessionsOpen} onClose={() => setSessionsOpen(false)} title={t('profile.sessions')}>
+        <View style={{ gap: 12 }}>
+          {sessionsLoading ? (
+            <Text style={styles.mutedSmall}>{t('common.loading')}</Text>
+          ) : sessionsError ? (
+            <Text style={[styles.mutedSmall, { color: colors.red }]}>{sessionsError}</Text>
+          ) : sessions.length === 0 ? (
+            <Text style={styles.mutedSmall}>{t('profile.sessionsEmpty')}</Text>
+          ) : (
+            sessions.map((item) => (
+              <View key={item.id} style={styles.sessionRow}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <View style={styles.sessionTop}>
+                    <Text style={styles.sessionName} numberOfLines={1}>
+                      {deviceLabel(item.userAgent, t('profile.sessionsDevice'))}
+                    </Text>
+                    {item.current ? (
+                      <Text style={styles.sessionCurrent}>{t('profile.sessionsCurrent')}</Text>
+                    ) : null}
+                  </View>
+                  <Text style={styles.sessionDate}>
+                    {t('profile.sessionsLastUsed', { when: formatListTime(item.lastUsedAt, locale) })}
+                  </Text>
+                </View>
+                {!item.current ? (
+                  <Pressable
+                    onPress={() => void revokeSession(item.id)}
+                    disabled={sessionBusy !== null}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.sessionRevoke}>{t('profile.sessionsRevoke')}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))
+          )}
+          {sessions.filter((s) => !s.current).length > 0 ? (
+            <Button
+              title={t('profile.sessionsRevokeOthers')}
+              variant="secondary"
+              loading={sessionBusy === 'others'}
+              onPress={() => void revokeOtherSessions()}
+              fullWidth
+            />
+          ) : null}
+        </View>
+      </Sheet>
+
+      <Sheet visible={recoveryOpen} onClose={closeRecoverySheet} title={t('profile.recoveryCodes')}>
+        {newRecoveryCodes ? (
+          <View style={{ gap: 12 }}>
+            <Text style={styles.recoverySheetTitle}>{t('auth.recoveryKit.title')}</Text>
+            <Text style={styles.mutedSmall}>{t('profile.recoveryNewCodesHint')}</Text>
+            <RecoveryCodeList codes={newRecoveryCodes} />
+            <Button title={t('profile.recoveryDone')} onPress={closeRecoverySheet} fullWidth />
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.mutedSmall}>{t('profile.recoveryPasswordPrompt')}</Text>
+            <Field
+              label={t('profile.currentPassword')}
+              value={recoveryPassword}
+              onChangeText={setRecoveryPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              autoComplete="current-password"
+              error={recoveryError}
+              onSubmitEditing={() => void generateRecoveryCodes()}
+            />
+            <Button
+              title={
+                recoveryStatus && recoveryStatus.total > 0
+                  ? t('profile.recoveryRegenerate')
+                  : t('profile.recoveryGenerate')
+              }
+              onPress={() => void generateRecoveryCodes()}
+              loading={recoveryBusy}
+              fullWidth
+            />
+          </View>
+        )}
+      </Sheet>
     </Screen>
   );
 }
@@ -692,6 +1150,51 @@ const styles = StyleSheet.create({
   },
   dangerCard: { borderColor: `${colors.red}44`, backgroundColor: '#fffaf9' },
   cardTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
+  recoveryBox: {
+    backgroundColor: colors.surface2,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    gap: 9,
+  },
+  termsBox: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  sessionTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sessionName: { fontFamily: fonts.semibold, fontSize: 14, color: colors.textStrong, flexShrink: 1 },
+  sessionCurrent: {
+    fontFamily: fonts.medium,
+    fontSize: 10.5,
+    color: colors.primaryDeep,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.sm,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  sessionDate: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted, marginTop: 2 },
+  sessionRevoke: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.red },
+  recoveryHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  recoveryIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primarySoft,
+  },
+  recoveryTitle: { fontFamily: fonts.semibold, fontSize: 14, color: colors.textStrong },
+  recoveryState: { fontFamily: fonts.mono, fontSize: 10.5, marginTop: 2 },
+  recoveryStateOk: { color: colors.greenStrong },
+  recoveryStateWarn: { color: colors.red },
+  recoverySheetTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
   subLabel: {
     fontFamily: fonts.mono,
     fontSize: 11,

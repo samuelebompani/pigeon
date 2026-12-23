@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Keyboard, StyleSheet, View } from 'react-native';
-import { personalityProfile, type PigeonAnimation, type PigeonStyle } from '@pigeon/shared';
+import {
+  behaviourProfile,
+  type PigeonAnimation,
+  type PigeonLifeStage,
+  type PigeonStyle,
+} from '@pigeon/shared';
 import { Pip } from './Pip';
 
 const BIRD_SIZE = 80;
@@ -40,6 +45,7 @@ export function FlyingPip({
   area,
   personality,
   hunger,
+  stage,
 }: {
   active: boolean;
   style?: Partial<PigeonStyle> | null;
@@ -48,6 +54,7 @@ export function FlyingPip({
   area?: PerchRect | null;
   personality?: string | null;
   hunger?: number;
+  stage?: PigeonLifeStage | null;
 }) {
   const xAnim = useRef(new Animated.Value(0)).current;
   const yAnim = useRef(new Animated.Value(0)).current;
@@ -65,6 +72,7 @@ export function FlyingPip({
   const areaRef = useRef<PerchRect | null>(area ?? null);
   const styleRef = useRef(style);
   const personalityRef = useRef(personality ?? null);
+  const stageRef = useRef<PigeonLifeStage>(stage ?? 'adult');
   const hungerRef = useRef(hunger ?? 0);
   const startFlightRef = useRef<(() => void) | null>(null);
   const lastPatternRef = useRef('');
@@ -75,6 +83,7 @@ export function FlyingPip({
   areaRef.current = area ?? null;
   styleRef.current = style;
   personalityRef.current = personality ?? null;
+  stageRef.current = stage ?? 'adult';
   hungerRef.current = hunger ?? 0;
 
   const rotate = rotateAnim.interpolate({ inputRange: [-360, 360], outputRange: ['-360deg', '360deg'] });
@@ -435,6 +444,24 @@ export function FlyingPip({
         weights.sad += 5;
         weights.happy += 4;
       }
+      // Age shifts the balance: chicks bounce around, elders doze and read.
+      const stage = stageRef.current;
+      if (stage === 'baby') {
+        weights.hop += 10;
+        weights.happy += 6;
+        weights.dance += 3;
+        weights.sleep -= 2;
+      } else if (stage === 'young') {
+        weights.hop += 5;
+        weights.walk += 5;
+        weights.dance += 2;
+      } else if (stage === 'elder') {
+        weights.sleep += 12;
+        weights.idle += 8;
+        weights.read += 6;
+        weights.hop -= 2;
+        weights.dance -= 2;
+      }
       return weights;
     };
 
@@ -619,11 +646,18 @@ export function FlyingPip({
     };
 
     const nextFlightDelay = () => {
-      if (autoFlightsRef.current === 0) return randomBetween(2800, 6000);
-      const mood = Math.random();
-      if (mood < 0.58) return randomBetween(3500, 8500);
-      if (mood < 0.87) return randomBetween(8500, 16000);
-      return randomBetween(16000, 28000);
+      let base: number;
+      if (autoFlightsRef.current === 0) base = randomBetween(2800, 6000);
+      else {
+        const mood = Math.random();
+        if (mood < 0.58) base = randomBetween(3500, 8500);
+        else if (mood < 0.87) base = randomBetween(8500, 16000);
+        else base = randomBetween(16000, 28000);
+      }
+      // Chicks are restless, elders take long naps between flights.
+      const stage = stageRef.current;
+      const factor = stage === 'baby' ? 0.8 : stage === 'elder' ? 1.45 : 1;
+      return base * factor;
     };
 
     const scheduleNext = () => {
@@ -709,7 +743,7 @@ export function FlyingPip({
           <View style={{ transform: [{ scaleX: facing === -1 ? -1 : 1 }] }}>
             <Pip
               animation={animation}
-              speed={speed * personalityProfile(personalityRef.current).animationSpeed}
+              speed={speed * behaviourProfile(personalityRef.current, stageRef.current).animationSpeed}
               loop={animation !== 'turn'}
               onDone={handlePipDone}
               size={BIRD_SIZE}

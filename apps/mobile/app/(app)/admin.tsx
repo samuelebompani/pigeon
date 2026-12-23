@@ -91,7 +91,7 @@ export default function AdminScreen() {
   const cardStyle = twoColumns ? styles.cardHalf : undefined;
 
   return (
-    <Screen maxWidth={960} tone="clear">
+    <Screen maxWidth={960} tone="clear" edges={['top', 'left', 'right', 'bottom']}>
       <View style={styles.header}>
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/profile' as never))}

@@ -60,8 +60,10 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   useEffect(() => {
     if (booting) return;
     const inApp = segments[0] === '(app)';
+    const inRecoveryKit = segments[0] === 'recovery-kit';
+    const inLegal = segments[0] === 'legal';
     if (!session && inApp) router.replace('/login' as never);
-    else if (session && !inApp) router.replace('/home' as never);
+    else if (session && !inApp && !inRecoveryKit && !inLegal) router.replace('/home' as never);
   }, [session, booting, segments, router]);
 
   if (booting || !fontsReady) return <BootSplash />;
@@ -99,13 +101,13 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
-      <ToastProvider>
-        <AuthProvider>
-          <I18nBridge>
+      <AuthProvider>
+        <I18nBridge>
+          <ToastProvider>
             <RootNavigator fontsReady={fontsReady} />
-          </I18nBridge>
-        </AuthProvider>
-      </ToastProvider>
+          </ToastProvider>
+        </I18nBridge>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

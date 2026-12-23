@@ -90,7 +90,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
     }>(
       `SELECT COUNT(*)::int AS total,
               COUNT(*) FILTER (WHERE status = 'active')::int AS active,
-              COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+              (SELECT COUNT(*)::int FROM pigeon_requests) AS pending,
               COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '7 days')::int AS new_7d,
               COUNT(*) FILTER (WHERE status = 'active' AND created_at >= NOW() - INTERVAL '30 days')::int AS new_30d,
               COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (NOW() - created_at)) / 86400)

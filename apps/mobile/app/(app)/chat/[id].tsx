@@ -43,7 +43,7 @@ import { useErrorText, useI18n } from '../../../src/i18n';
 import { setFocusChat, useRealtime } from '../../../src/realtime';
 import { useToast } from '../../../src/toast';
 import { colors, fonts, radius } from '../../../src/theme';
-import { dayKey, formatDay } from '../../../src/format';
+import { dayKey, formatDay, formatLastSeen } from '../../../src/format';
 
 type ChatAction = 'accept' | 'decline' | 'cancel';
 
@@ -745,7 +745,9 @@ export default function ChatScreen() {
     chat.status === 'blocked'
       ? t('chat.statusBlocked')
       : chat.rawStatus === 'accepted'
-        ? t('chat.statusAccepted')
+        ? partner.lastSeenAt
+          ? t('chat.lastSeen', { when: formatLastSeen(partner.lastSeenAt, locale) })
+          : t('chat.statusAccepted')
         : chat.rawStatus === 'pending'
           ? t('chat.statusPending')
           : t('chat.statusDeclined');
@@ -835,9 +837,9 @@ export default function ChatScreen() {
           pigeon={pigeon}
           partner={partner}
           onOpenNest={() => router.push(`/nest/${chatId}` as never)}
-          onActed={(action) => {
+          onActed={async (action) => {
+            await load(false, true);
             if (action === 'accept') setRevealOpen(true);
-            void load(false, true);
           }}
           onFly={() => setFlyToken((n) => n + 1)}
           onDovecoteRect={setDovecoteRect}
@@ -878,7 +880,7 @@ export default function ChatScreen() {
         </View>
 
         {/* Footer: composer or contextual bar */}
-        <View style={{ paddingBottom: Platform.OS === 'web' ? 10 : Math.max(insets.bottom, 8), backgroundColor: colors.surface }}>
+        <View style={{ paddingBottom: Math.max(insets.bottom, Platform.OS === 'web' ? 10 : 8), backgroundColor: colors.surface }}>
           {chat.canSend ? (
             <Composer
               key={editing ? `edit-${editing.id}` : 'compose'}
@@ -930,6 +932,7 @@ export default function ChatScreen() {
         area={flightArea}
         personality={pigeon?.personality}
         hunger={pigeon?.hunger}
+        stage={pigeon?.stage}
       />
       </View>
 

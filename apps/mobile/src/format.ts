@@ -45,3 +45,13 @@ export function formatListTime(iso: string, locale: Locale): string {
   if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
   return `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
 }
+
+/** Presence label: "adesso", the time, or a short date for older activity. */
+export function formatLastSeen(iso: string, locale: Locale): string {
+  const d = new Date(iso);
+  if (Date.now() - d.getTime() < 60_000) return locale === 'it' ? 'adesso' : 'now';
+  const diffDays = Math.round((startOfDay(new Date()) - startOfDay(d)) / 86400_000);
+  if (diffDays <= 0) return formatTime(iso);
+  if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
+  return `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
+}

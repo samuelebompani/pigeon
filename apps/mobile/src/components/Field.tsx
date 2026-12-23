@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import {
   Keyboard,
+  Platform,
   StyleSheet,
   Text,
   TextInput,
@@ -62,7 +63,8 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     fontFamily: fonts.regular,
-    fontSize: 15,
+    // 16px on web stops iOS Safari from auto-zooming the page when a field gets focus.
+    fontSize: Platform.OS === 'web' ? 16 : 15,
     color: colors.textStrong,
     paddingVertical: 10,
   },

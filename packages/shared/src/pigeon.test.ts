@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  behaviourProfile,
   currentHunger,
   hungerAfterFeed,
   hungerBand,
   normalisePigeonStyle,
   personalityProfile,
+  pigeonStage,
+  PIGEON_LIFE_STAGES,
   PIGEON_PERSONALITIES,
   PIGEON_PERSONALITY_PROFILES,
+  PIGEON_STAGE_PROFILES,
   pickSpeechPhrase,
   speakGapSeconds,
   speechPhrases,
@@ -135,4 +139,39 @@ test('personality affects how often Pip coos', () => {
   assert.ok(lazy > grumpy && grumpy > affectionate && affectionate > chaotic);
   // Without a personality the gap is unchanged (backward compatible).
   assert.equal(speakGapSeconds('content', seed), speakGapSeconds('content', seed, null));
+});
+
+test('life stage is a fixed trait and normalises safely', () => {
+  for (const stage of PIGEON_LIFE_STAGES) {
+    assert.equal(pigeonStage(stage), stage);
+  }
+  assert.equal(pigeonStage('nope'), 'adult');
+  assert.equal(pigeonStage(null), 'adult');
+  assert.equal(pigeonStage(42), 'adult');
+});
+
+test('life stage and personality compose into one behaviour profile', () => {
+  for (const stage of PIGEON_LIFE_STAGES) {
+    assert.ok(PIGEON_STAGE_PROFILES[stage]);
+  }
+  const adult = behaviourProfile('chaotic', 'adult');
+  assert.deepEqual(adult, personalityProfile('chaotic'));
+  const baby = behaviourProfile('chaotic', 'baby');
+  const elder = behaviourProfile('chaotic', 'elder');
+  assert.ok(baby.animationSpeed > adult.animationSpeed);
+  assert.ok(elder.animationSpeed < adult.animationSpeed);
+  assert.ok(baby.cooGapFactor < adult.cooGapFactor);
+  assert.ok(elder.cooGapFactor > adult.cooGapFactor);
+  assert.ok(elder.idleAnimations.includes('sleep'));
+  // No duplicate animations after merging.
+  assert.equal(new Set(elder.idleAnimations).size, elder.idleAnimations.length);
+});
+
+test('life stage affects how often Pip coos, on top of personality', () => {
+  const seed = 111;
+  const baby = speakGapSeconds('content', seed, 'chaotic', 'baby');
+  const adult = speakGapSeconds('content', seed, 'chaotic', 'adult');
+  const elder = speakGapSeconds('content', seed, 'chaotic', 'elder');
+  assert.ok(baby < adult && adult < elder);
+  assert.equal(speakGapSeconds('content', seed, 'chaotic'), adult);
 });
