@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, radius, shadow } from '../theme';
 import { useI18n } from '../i18n';
 import { Pip } from './Pip';
 
@@ -152,10 +152,8 @@ export function Composer({
 
 const styles = StyleSheet.create({
   wrap: {
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
     backgroundColor: colors.surface,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingTop: 8,
     paddingBottom: 10,
     gap: 8,
@@ -165,18 +163,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     backgroundColor: colors.surface2,
-    borderRadius: radius.md,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: radius.lg,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
   bannerBar: { width: 3, alignSelf: 'stretch', borderRadius: 2, backgroundColor: colors.primary },
   bannerLabel: { fontFamily: fonts.semibold, fontSize: 12, color: colors.primaryDeep },
   bannerText: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
-  row: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
+  row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   stickerBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primarySoft,
@@ -185,12 +183,12 @@ const styles = StyleSheet.create({
   inputWrap: {
     flex: 1,
     backgroundColor: colors.surface2,
-    borderRadius: 22,
-    borderWidth: 1,
+    borderRadius: 24,
+    borderWidth: 1.5,
     borderColor: colors.border,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     justifyContent: 'center',
-    minHeight: 42,
+    minHeight: 44,
   },
   input: {
     fontFamily: fonts.regular,
@@ -202,11 +200,12 @@ const styles = StyleSheet.create({
   },
   inputDisabled: { color: colors.faint },
   sendBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    ...shadow.sm,
   },
 });

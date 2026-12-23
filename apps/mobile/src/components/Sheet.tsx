@@ -55,6 +55,7 @@ export function Sheet({
                 hitSlop={14}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.close')}
+                style={styles.closeBtn}
               >
                 <Text style={styles.close}>✕</Text>
               </Pressable>
@@ -80,17 +81,27 @@ const styles = StyleSheet.create({
     width: '100%',
     maxHeight: '88%',
     backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    borderBottomLeftRadius: Platform.OS === 'web' ? radius.xl : 0,
-    borderBottomRightRadius: Platform.OS === 'web' ? radius.xl : 0,
-    paddingTop: 10,
-    paddingHorizontal: 18,
-    ...shadow.md,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    borderBottomLeftRadius: Platform.OS === 'web' ? 30 : 0,
+    borderBottomRightRadius: Platform.OS === 'web' ? 30 : 0,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingTop: 14,
+    paddingHorizontal: 20,
+    ...shadow.lg,
     ...(Platform.OS === 'web' ? ({ marginBottom: 24 } as object) : null),
   },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 },
-  title: { fontFamily: fonts.display, fontSize: 18, color: colors.textStrong, flex: 1, paddingRight: 12 },
-  close: { fontSize: 18, color: colors.muted, padding: 4 },
+  title: { fontFamily: fonts.displayBold, fontSize: 20, color: colors.textStrong, flex: 1, paddingRight: 12, letterSpacing: -0.3 },
+  closeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface2,
+  },
+  close: { fontSize: 15, color: colors.muted },
   content: { paddingBottom: 8, gap: 12 },
 });

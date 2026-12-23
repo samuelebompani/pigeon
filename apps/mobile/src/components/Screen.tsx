@@ -1,38 +1,44 @@
 import React from 'react';
-import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
 import { colors, shadow } from '../theme';
 
 /**
- * App shell: full-bleed background on mobile, a centred 680px "device" column
- * on the web with soft decorative blobs behind it.
+ * App shell: full-bleed background on mobile, a floating rounded "device"
+ * column on wide web screens with soft decorative blobs behind it.
  */
 export function Screen({
   children,
   style,
-  maxWidth = 680,
+  maxWidth = 720,
   edges = ['top', 'left', 'right'],
   tone = 'surface',
+  floating: allowFloating = true,
 }: {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   maxWidth?: number;
   edges?: Edge[];
   tone?: 'surface' | 'clear';
+  /** Rounded floating frame on wide web screens (disabled for tabbed screens). */
+  floating?: boolean;
 }) {
+  const { width } = useWindowDimensions();
+  const floating = allowFloating && Platform.OS === 'web' && width >= 900 && tone === 'surface';
   return (
     <View style={styles.root}>
-      <View pointerEvents="none" style={styles.decorTop} />
-      <View pointerEvents="none" style={styles.decorBottom} />
-      <SafeAreaView edges={edges} style={styles.safe}>
+      <View pointerEvents="none" style={styles.decorOne} />
+      <View pointerEvents="none" style={styles.decorTwo} />
+      <View pointerEvents="none" style={styles.decorThree} />
+      <SafeAreaView edges={edges} style={[styles.safe, floating ? styles.safeFloating : null]}>
         <View
           style={[
             styles.shell,
             {
               maxWidth,
               backgroundColor: tone === 'surface' ? colors.surface : 'transparent',
-              borderColor: colors.border,
             },
+            floating ? styles.shellFloating : null,
             style,
           ]}
         >
@@ -46,32 +52,47 @@ export function Screen({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg, overflow: 'hidden' },
   safe: { flex: 1 },
-  decorTop: {
+  safeFloating: { paddingVertical: 18 },
+  decorOne: {
     position: 'absolute',
-    top: -140,
-    left: -120,
-    width: 420,
-    height: 420,
-    borderRadius: 210,
-    backgroundColor: '#d6ebf0',
-    opacity: 0.8,
+    top: -170,
+    left: -150,
+    width: 540,
+    height: 540,
+    borderRadius: 270,
+    backgroundColor: '#C7EAF5',
+    opacity: 0.78,
   },
-  decorBottom: {
+  decorTwo: {
     position: 'absolute',
-    bottom: -160,
-    right: -140,
-    width: 460,
-    height: 460,
-    borderRadius: 230,
-    backgroundColor: '#e7dff6',
+    bottom: -210,
+    right: -180,
+    width: 580,
+    height: 580,
+    borderRadius: 290,
+    backgroundColor: '#E4DCFF',
     opacity: 0.7,
+  },
+  decorThree: {
+    position: 'absolute',
+    top: '36%',
+    right: -130,
+    width: 320,
+    height: 320,
+    borderRadius: 160,
+    backgroundColor: '#FFE2D6',
+    opacity: 0.55,
   },
   shell: {
     flex: 1,
     width: '100%',
     alignSelf: 'center',
-    ...(Platform.OS === 'web'
-      ? ({ borderLeftWidth: 1, borderRightWidth: 1, ...shadow.md } as object)
-      : null),
+  },
+  shellFloating: {
+    borderRadius: 34,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.85)',
+    ...shadow.lg,
   },
 });

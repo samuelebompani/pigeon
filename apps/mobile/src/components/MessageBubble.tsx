@@ -1,7 +1,7 @@
 import React from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Message, PigeonStyle, PublicUser } from '@pigeon/shared';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, radius, shadow } from '../theme';
 import { useI18n } from '../i18n';
 import { formatTime } from '../format';
 import { Pip } from './Pip';
@@ -179,34 +179,34 @@ export function MessageBubble({
 }
 
 const styles = StyleSheet.create({
-  row: { paddingHorizontal: 12, marginVertical: 3, flexDirection: 'row' },
+  row: { paddingHorizontal: 14, marginVertical: 3.5, flexDirection: 'row' },
   rowMine: { justifyContent: 'flex-end' },
   rowTheirs: { justifyContent: 'flex-start' },
   bubble: {
-    borderRadius: 20,
-    paddingHorizontal: 13,
-    paddingTop: 8,
-    paddingBottom: 6,
+    borderRadius: 22,
+    paddingHorizontal: 14,
+    paddingTop: 9,
+    paddingBottom: 7,
     maxWidth: '100%',
   },
   bubbleMine: {
     backgroundColor: colors.primary,
-    borderBottomRightRadius: 6,
+    borderBottomRightRadius: 8,
+    ...shadow.sm,
   },
   bubbleTheirs: {
     backgroundColor: colors.surface,
-    borderBottomLeftRadius: 6,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderBottomLeftRadius: 8,
+    ...shadow.sm,
   },
-  text: { fontSize: 15, lineHeight: 21, fontFamily: fonts.regular },
+  text: { fontSize: 15.5, lineHeight: 22, fontFamily: fonts.regular },
   textMine: { color: colors.white },
   textTheirs: { color: colors.textStrong },
   metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5, marginTop: 3 },
   metaText: { fontFamily: fonts.mono, fontSize: 10, color: colors.faint },
-  metaMine: { color: 'rgba(255,255,255,0.72)' },
+  metaMine: { color: 'rgba(255,255,255,0.76)' },
   ticks: { fontFamily: fonts.mono, fontSize: 10, color: colors.faint },
-  ticksRead: { color: '#9be0cf' },
+  ticksRead: { color: '#A7F3D0' },
   quote: {
     borderLeftWidth: 3,
     borderRadius: 8,
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   quoteMine: { backgroundColor: 'rgba(255,255,255,0.14)', borderLeftColor: 'rgba(255,255,255,0.65)' },
-  quoteTheirs: { backgroundColor: colors.surface2, borderLeftColor: colors.primary },
+  quoteTheirs: { backgroundColor: colors.primarySoft, borderLeftColor: colors.primary },
   quoteName: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.primaryDeep, marginBottom: 1 },
   quoteNameMine: { color: 'rgba(255,255,255,0.9)' },
   quoteText: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, lineHeight: 18 },
@@ -225,44 +225,42 @@ const styles = StyleSheet.create({
   reactionsPigeon: { justifyContent: 'center', marginLeft: 0, marginRight: 0, marginTop: 2 },
   reactionChip: {
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: 999,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    ...shadow.sm,
   },
-  reactionChipMine: { backgroundColor: colors.primarySoft, borderColor: colors.primary },
+  reactionChipMine: { backgroundColor: colors.primarySoft },
   reactionText: { fontSize: 12.5, color: colors.textStrong },
-  pigeonWrap: { alignItems: 'center', marginVertical: 4, paddingHorizontal: 12 },
-  pigeonRow: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '86%' },
+  pigeonWrap: { alignItems: 'center', marginVertical: 5, paddingHorizontal: 12 },
+  pigeonRow: { flexDirection: 'row', alignItems: 'center', gap: 2, maxWidth: '86%' },
   pigeonBubble: {
     backgroundColor: colors.woodPale,
-    borderWidth: 1,
-    borderColor: colors.woodSoft,
-    borderRadius: radius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     flexShrink: 1,
+    ...shadow.sm,
   },
   pigeonName: {
     fontFamily: fonts.mono,
     fontSize: 10,
     color: colors.wood,
     textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 1,
+    letterSpacing: 0.7,
+    marginBottom: 2,
   },
   pigeonText: { fontFamily: fonts.mono, fontSize: 13, color: colors.woodStrong, lineHeight: 18 },
   stickerCard: {
     borderRadius: radius.xl,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingTop: 4,
     paddingBottom: 6,
     alignItems: 'center',
-    borderWidth: 1,
+    ...shadow.sm,
   },
-  stickerCardMine: { backgroundColor: colors.primarySoft, borderColor: '#d3e0ea' },
-  stickerCardTheirs: { backgroundColor: colors.surface, borderColor: colors.border },
+  stickerCardMine: { backgroundColor: colors.primarySoft },
+  stickerCardTheirs: { backgroundColor: colors.surface },
   stickerLabel: {
     fontFamily: fonts.mono,
     fontSize: 11,
@@ -270,6 +268,6 @@ const styles = StyleSheet.create({
     marginTop: -8,
     marginBottom: 2,
   },
-  removedBubble: { backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border },
+  removedBubble: { backgroundColor: colors.surface2 },
   removedText: { fontFamily: fonts.regular, fontStyle: 'italic', fontSize: 14, color: colors.faint },
 });

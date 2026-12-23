@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { behaviourProfile, type DovecotePigeon } from '@pigeon/shared';
 import { api } from '../api';
 import { useErrorText, useI18n } from '../i18n';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, radius, shadow } from '../theme';
 import { Button } from './Button';
 import { Pip } from './Pip';
 import { Sheet } from './Sheet';
@@ -137,7 +137,7 @@ export function DovecoteSheet({
 
 const styles = StyleSheet.create({
   wrap: { gap: 10, paddingBottom: 8 },
-  title: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong },
+  title: { fontFamily: fonts.displayBold, fontSize: 24, color: colors.textStrong, letterSpacing: -0.4 },
   subtitle: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 19, color: colors.muted, maxWidth: 480 },
   loading: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 18 },
   muted: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted },
@@ -145,16 +145,15 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    padding: 10,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
+    gap: 12,
+    padding: 12,
+    borderRadius: 24,
     backgroundColor: colors.surface,
+    ...shadow.sm,
   },
   pipWrap: {
-    backgroundColor: colors.woodPale,
-    borderRadius: radius.md,
+    backgroundColor: colors.primarySoft,
+    borderRadius: 20,
     width: 100,
     height: 100,
     alignItems: 'center',
@@ -168,8 +167,8 @@ const styles = StyleSheet.create({
   chip: {
     backgroundColor: colors.primarySoft,
     borderRadius: radius.full,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
   },
   chipAge: { backgroundColor: colors.woodSoft },
   chipText: { fontFamily: fonts.medium, fontSize: 11, color: colors.primaryDeep },

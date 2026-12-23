@@ -36,7 +36,7 @@ import { useAuth } from '../../../src/auth';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { useToast } from '../../../src/toast';
 import { enablePushOnDevice, getStoredPushToken } from '../../../src/push';
-import { colors, fonts, radius } from '../../../src/theme';
+import { colors, fonts, radius, shadow } from '../../../src/theme';
 import { formatTime, formatListTime } from '../../../src/format';
 
 /** Short human label for a stored user-agent string ("Chrome · Linux"). */
@@ -488,7 +488,7 @@ export default function ProfileScreen() {
   };
 
   return (
-    <Screen>
+    <Screen floating={false}>
       <KeyboardScrollView keyboardInputOffset={72} contentContainerStyle={styles.scroll}>
         <View style={styles.topBar}>
           <Text style={styles.title}>{t('profile.title')}</Text>
@@ -497,10 +497,11 @@ export default function ProfileScreen() {
 
         {/* Identity */}
         <View style={styles.identity}>
-          <Avatar emoji={user.avatarEmoji} color={user.avatarColor} size={72} ring />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.identityName}>{user.username}</Text>
-            <Text style={styles.mutedSmall}>{t('brand.tag')}</Text>
+          <View pointerEvents="none" style={styles.identityGlow} />
+          <Avatar emoji={user.avatarEmoji} color={user.avatarColor} size={76} ring />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.identityName} numberOfLines={1}>{user.username}</Text>
+            <Text style={styles.identityTag}>{t('brand.tag')}</Text>
           </View>
         </View>
 
@@ -1078,45 +1079,60 @@ export default function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingBottom: 30, gap: 14 },
+  scroll: { padding: 18, paddingBottom: 34, gap: 16 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { fontFamily: fonts.display, fontSize: 24, color: colors.textStrong, letterSpacing: -0.3 },
+  title: { fontFamily: fonts.displayBold, fontSize: 28, color: colors.textStrong, letterSpacing: -0.6 },
   identity: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 14,
+    gap: 14,
+    backgroundColor: colors.ink,
+    borderRadius: 30,
+    padding: 18,
+    overflow: 'hidden',
+    ...shadow.md,
   },
-  identityName: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong },
+  identityGlow: {
+    position: 'absolute',
+    top: -70,
+    right: -40,
+    width: 190,
+    height: 190,
+    borderRadius: 95,
+    backgroundColor: '#0E7490',
+    opacity: 0.55,
+  },
+  identityName: { fontFamily: fonts.displayBold, fontSize: 24, color: colors.white, letterSpacing: -0.4 },
+  identityTag: {
+    fontFamily: fonts.mono,
+    fontSize: 10,
+    color: 'rgba(255,255,255,0.68)',
+    textTransform: 'uppercase',
+    letterSpacing: 0.9,
+    marginTop: 3,
+  },
   inviteCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 14,
-    gap: 10,
+    borderRadius: 28,
+    padding: 18,
+    gap: 11,
+    ...shadow.sm,
   },
   inviteHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   inviteIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primarySoft,
   },
-  inviteTitle: { fontFamily: fonts.display, fontSize: 16, color: colors.textStrong },
+  inviteTitle: { fontFamily: fonts.displayBold, fontSize: 17, color: colors.textStrong, letterSpacing: -0.2 },
   invitePreview: {
     backgroundColor: colors.surface2,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: radius.full,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   invitePreviewText: { fontFamily: fonts.mono, fontSize: 12, color: colors.text },
   inviteButtons: { flexDirection: 'row', gap: 8 },
@@ -1125,11 +1141,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
+    borderRadius: 24,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    ...shadow.sm,
   },
   adminIcon: {
     width: 36,
@@ -1142,14 +1157,13 @@ const styles = StyleSheet.create({
   adminTitle: { fontFamily: fonts.display, fontSize: 16, color: colors.textStrong },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 16,
-    gap: 10,
+    borderRadius: 28,
+    padding: 18,
+    gap: 11,
+    ...shadow.sm,
   },
-  dangerCard: { borderColor: `${colors.red}44`, backgroundColor: '#fffaf9' },
-  cardTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
+  dangerCard: { backgroundColor: colors.redSoft },
+  cardTitle: { fontFamily: fonts.displayBold, fontSize: 18, color: colors.textStrong, letterSpacing: -0.3 },
   recoveryBox: {
     backgroundColor: colors.surface2,
     borderRadius: radius.lg,
@@ -1206,13 +1220,13 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   emojiChip: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
     backgroundColor: colors.surface2,
   },
   emojiChipActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },

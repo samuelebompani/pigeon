@@ -71,8 +71,8 @@ export function PersonalityReveal({
 const styles = StyleSheet.create({
   wrap: { alignItems: 'center', gap: 8, paddingBottom: 6 },
   pipWrap: {
-    backgroundColor: colors.woodPale,
-    borderRadius: radius.xl,
+    backgroundColor: colors.primarySoft,
+    borderRadius: 28,
     paddingHorizontal: 24,
     paddingTop: 4,
     marginTop: -6,
@@ -106,11 +106,9 @@ const styles = StyleSheet.create({
   traits: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center', marginTop: 2 },
   trait: {
     backgroundColor: colors.surface2,
-    borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: radius.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
   },
   traitText: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.text },
 });

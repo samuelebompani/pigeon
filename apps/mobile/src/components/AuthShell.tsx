@@ -29,7 +29,7 @@ export function LangToggle() {
   );
 }
 
-/** Shared layout for login/register: Pip hero + brand + form card. */
+/** Shared layout for login/register: brand bar, dark hero with Pip, and a crisp form card. */
 export function AuthShell({
   title,
   subtitle,
@@ -49,12 +49,14 @@ export function AuthShell({
         keyboardInputOffset={72}
         contentContainerStyle={[
           styles.scroll,
-          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 },
+          { paddingTop: insets.top + 18, paddingBottom: insets.bottom + 28 },
         ]}
       >
         <View style={styles.topRow}>
           <View style={styles.brandRow}>
-            <Pip animation="idle" size={64} />
+            <View style={styles.brandMark}>
+              <Pip animation="idle" size={46} />
+            </View>
             <View>
               <Text style={styles.brand}>{t('app.name')}</Text>
               <Text style={styles.tag}>{t('brand.tag')}</Text>
@@ -64,7 +66,12 @@ export function AuthShell({
         </View>
 
         <View style={styles.hero}>
-          <Pip animation="happy" size={132} />
+          <View pointerEvents="none" style={styles.heroGlowA} />
+          <View pointerEvents="none" style={styles.heroGlowB} />
+          <View style={styles.heroPip}>
+            <Pip animation="happy" size={136} />
+          </View>
+          <Text style={styles.eyebrow}>{t('home.eyebrow')}</Text>
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.subtitle}>{subtitle}</Text>
           <View style={styles.badges}>
@@ -90,43 +97,100 @@ function Badge({ label }: { label: string }) {
 }
 
 const styles = StyleSheet.create({
-  scroll: { paddingHorizontal: 22, gap: 18 },
+  scroll: { paddingHorizontal: 20, gap: 18 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  brand: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong, letterSpacing: -0.3 },
-  tag: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandMark: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    ...shadow.sm,
+  },
+  brand: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong, letterSpacing: -0.4 },
+  tag: { fontFamily: fonts.mono, fontSize: 10, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.8 },
   langWrap: {
     flexDirection: 'row',
     backgroundColor: colors.surface,
     borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: colors.border,
     padding: 3,
     gap: 2,
+    ...shadow.sm,
   },
-  langBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.full, minHeight: 34, justifyContent: 'center' },
-  langBtnActive: { backgroundColor: colors.primary },
-  langText: { fontFamily: fonts.mono, fontSize: 12, color: colors.muted },
+  langBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: radius.full, minHeight: 32, justifyContent: 'center' },
+  langBtnActive: { backgroundColor: colors.ink },
+  langText: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted },
   langTextActive: { color: colors.white },
-  hero: { alignItems: 'center', gap: 6 },
-  title: { fontFamily: fonts.display, fontSize: 28, color: colors.textStrong, textAlign: 'center', letterSpacing: -0.4 },
-  subtitle: { fontFamily: fonts.regular, fontSize: 15, color: colors.muted, textAlign: 'center', lineHeight: 22, maxWidth: 360 },
-  badges: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 6 },
-  badge: {
-    backgroundColor: colors.primarySoft,
-    borderRadius: radius.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+  hero: {
+    backgroundColor: colors.ink,
+    borderRadius: 32,
+    paddingHorizontal: 22,
+    paddingTop: 10,
+    paddingBottom: 22,
+    alignItems: 'center',
+    gap: 6,
+    overflow: 'hidden',
+    ...shadow.md,
   },
-  badgeText: { fontFamily: fonts.medium, fontSize: 12, color: colors.primaryDeep },
+  heroGlowA: {
+    position: 'absolute',
+    top: -90,
+    right: -70,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: '#0E7490',
+    opacity: 0.55,
+  },
+  heroGlowB: {
+    position: 'absolute',
+    bottom: -110,
+    left: -70,
+    width: 240,
+    height: 240,
+    borderRadius: 120,
+    backgroundColor: '#F97355',
+    opacity: 0.2,
+  },
+  heroPip: { marginTop: -4, marginBottom: -6 },
+  eyebrow: {
+    fontFamily: fonts.mono,
+    fontSize: 10,
+    color: 'rgba(255,255,255,0.62)',
+    textTransform: 'uppercase',
+    letterSpacing: 1.1,
+  },
+  title: {
+    fontFamily: fonts.displayBold,
+    fontSize: 28,
+    color: colors.white,
+    textAlign: 'center',
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    fontFamily: fonts.regular,
+    fontSize: 14.5,
+    color: 'rgba(255,255,255,0.76)',
+    textAlign: 'center',
+    lineHeight: 21,
+    maxWidth: 340,
+  },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 8 },
+  badge: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: radius.full,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
+  badgeText: { fontFamily: fonts.medium, fontSize: 11.5, color: 'rgba(255,255,255,0.92)' },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 18,
+    padding: 20,
     gap: 14,
-    ...shadow.sm,
+    ...shadow.lg,
   },
   footer: { alignItems: 'center', gap: 10 },
 });

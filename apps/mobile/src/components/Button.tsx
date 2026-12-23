@@ -1,6 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, radius, shadow } from '../theme';
 
 type Variant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger' | 'success';
 type Size = 'sm' | 'md' | 'lg';
@@ -10,14 +10,14 @@ const VARIANT_STYLES: Record<Variant, { bg: string; fg: string; border: string }
   secondary: { bg: colors.surface, fg: colors.textStrong, border: colors.borderStrong },
   soft: { bg: colors.primarySoft, fg: colors.primaryDeep, border: colors.primarySoft },
   ghost: { bg: 'transparent', fg: colors.primary, border: 'transparent' },
-  danger: { bg: colors.redSoft, fg: colors.red, border: `${colors.red}44` },
+  danger: { bg: colors.redSoft, fg: colors.red, border: 'transparent' },
   success: { bg: colors.green, fg: colors.white, border: colors.green },
 };
 
 const SIZE_STYLES: Record<Size, { paddingVertical: number; paddingHorizontal: number; fontSize: number; minHeight: number }> = {
-  sm: { paddingVertical: 7, paddingHorizontal: 12, fontSize: 13, minHeight: 34 },
-  md: { paddingVertical: 10, paddingHorizontal: 16, fontSize: 15, minHeight: 42 },
-  lg: { paddingVertical: 13, paddingHorizontal: 20, fontSize: 16, minHeight: 50 },
+  sm: { paddingVertical: 7, paddingHorizontal: 13, fontSize: 13, minHeight: 36 },
+  md: { paddingVertical: 10, paddingHorizontal: 17, fontSize: 15, minHeight: 44 },
+  lg: { paddingVertical: 14, paddingHorizontal: 22, fontSize: 16, minHeight: 52 },
 };
 
 export function Button({
@@ -61,7 +61,9 @@ export function Button({
           paddingVertical: s.paddingVertical,
           paddingHorizontal: s.paddingHorizontal,
           minHeight: s.minHeight,
-          opacity: inactive ? 0.5 : pressed ? 0.82 : 1,
+          opacity: inactive ? 0.45 : pressed ? 0.85 : 1,
+          transform: [{ scale: pressed && !inactive ? 0.985 : 1 }],
+          ...(variant === 'primary' || variant === 'success' ? shadow.sm : null),
         },
         fullWidth ? styles.full : null,
         style,
@@ -91,5 +93,5 @@ const styles = StyleSheet.create({
   full: { alignSelf: 'stretch' },
   content: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   left: { marginRight: 8 },
-  label: { fontFamily: fonts.semibold, letterSpacing: 0.1 },
+  label: { fontFamily: fonts.semibold, letterSpacing: 0.15 },
 });

@@ -774,7 +774,7 @@ export default function ChatScreen() {
 
   return (
     <Screen edges={['top', 'left', 'right']}>
-      <View style={styles.flex}>
+      <View style={styles.chatRoot}>
       {/* Header */}
       <View style={styles.header}>
         <Pressable
@@ -1218,6 +1218,7 @@ function FooterGate({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  chatRoot: { flex: 1, backgroundColor: colors.surface2 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   mutedText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, textAlign: 'center' },
   mutedSmall: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
@@ -1225,46 +1226,51 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 9,
     gap: 4,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
-  headerBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
+  headerBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+  },
   headerCenter: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
-  headerName: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
+  headerName: { fontFamily: fonts.displayBold, fontSize: 17.5, color: colors.textStrong, letterSpacing: -0.3 },
   headerSub: { fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   headerSubTyping: { color: colors.neckDeep, fontFamily: fonts.medium },
   pinnedBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     backgroundColor: colors.violetSoft,
-    borderBottomWidth: 1,
-    borderBottomColor: '#ded2ee',
   },
   pinnedMain: { flex: 1, minWidth: 0 },
   pinnedLabel: { fontFamily: fonts.mono, fontSize: 10, color: colors.violet, textTransform: 'uppercase', letterSpacing: 0.5 },
   pinnedText: { fontFamily: fonts.medium, fontSize: 13, color: colors.textStrong },
-  listContent: { paddingVertical: 8, flexGrow: 1 },
-  dayRow: { alignItems: 'center', marginVertical: 8 },
+  listContent: { paddingVertical: 10, flexGrow: 1 },
+  dayRow: { alignItems: 'center', marginVertical: 10 },
   dayText: {
     fontFamily: fonts.mono,
-    fontSize: 10.5,
+    fontSize: 10,
     color: colors.muted,
-    backgroundColor: colors.surface2,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
     borderRadius: 999,
     overflow: 'hidden',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
   },
-  unreadRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, marginVertical: 8 },
+  unreadRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18, marginVertical: 10 },
   unreadLine: { flex: 1, height: 1, backgroundColor: colors.beak },
   unreadLabel: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.beakDeep },
   olderLoading: { paddingVertical: 12 },

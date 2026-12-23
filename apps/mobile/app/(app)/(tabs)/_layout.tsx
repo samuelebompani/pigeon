@@ -1,9 +1,9 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts } from '../../../src/theme';
+import { colors, fonts, shadow } from '../../../src/theme';
 import { useI18n } from '../../../src/i18n';
 
 export default function TabsLayout() {
@@ -14,19 +14,20 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: colors.primary,
+        tabBarActiveTintColor: colors.primaryDeep,
         tabBarInactiveTintColor: colors.faint,
         tabBarStyle: {
           backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          maxWidth: 680,
+          borderTopWidth: 0,
+          maxWidth: 720,
           width: '100%',
           alignSelf: 'center',
-          ...(Platform.OS === 'web'
-            ? { height: 58 + insets.bottom, paddingBottom: Math.max(insets.bottom, 6), paddingTop: 4 }
-            : null),
+          paddingTop: 8,
+          height: 68 + insets.bottom,
+          paddingBottom: Math.max(insets.bottom, 10),
+          ...shadow.md,
         },
-        tabBarLabelStyle: { fontFamily: fonts.medium, fontSize: 12 },
+        tabBarLabelStyle: { fontFamily: fonts.semibold, fontSize: 11.5, letterSpacing: 0.2 },
         sceneStyle: { backgroundColor: colors.bg },
       }}
     >
@@ -34,8 +35,10 @@ export default function TabsLayout() {
         name="home"
         options={{
           title: t('tabs.chats'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'chatbubbles' : 'chatbubbles-outline'} size={size} color={String(color)} />
+          tabBarIcon: ({ color, focused }) => (
+            <View style={[styles.iconWrap, focused ? styles.iconWrapActive : null]}>
+              <Ionicons name={focused ? 'chatbubbles' : 'chatbubbles-outline'} size={22} color={String(color)} />
+            </View>
           ),
         }}
       />
@@ -43,11 +46,24 @@ export default function TabsLayout() {
         name="profile"
         options={{
           title: t('tabs.profile'),
-          tabBarIcon: ({ color, size, focused }) => (
-            <Ionicons name={focused ? 'person-circle' : 'person-circle-outline'} size={size} color={String(color)} />
+          tabBarIcon: ({ color, focused }) => (
+            <View style={[styles.iconWrap, focused ? styles.iconWrapActive : null]}>
+              <Ionicons name={focused ? 'person-circle' : 'person-circle-outline'} size={22} color={String(color)} />
+            </View>
           ),
         }}
       />
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  iconWrap: {
+    width: 46,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconWrapActive: { backgroundColor: colors.primarySoft },
+});
