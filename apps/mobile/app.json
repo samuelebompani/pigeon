@@ -22,7 +22,7 @@
         "backgroundColor": "#4a6b83",
         "foregroundImage": "./assets/adaptive-icon.png"
       },
-      "versionCode": 2,
+      "versionCode": 3,
       "googleServicesFile": "./google-services.json"
     },
     "web": {
