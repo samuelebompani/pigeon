@@ -17,5 +17,9 @@
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "overrides": {
+    "react-native-worklets": "0.14.3",
+    "react-native-reanimated": "4.8.1"
   }
 }
