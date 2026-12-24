@@ -11,11 +11,13 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { goBack } from '../../src/navigation';
 import { Ionicons } from '@expo/vector-icons';
 import type { AdminStats } from '@pigeon/shared';
 import { Button, Header, IconButton, Screen, Segmented } from '../../src/ui';
 import { account, type AdminStatsV2 } from '../../src/settings/account';
 import { formatBytes } from '../../src/settings/logic';
+import { ServerBanner, ServerPanel, useServerStatus } from '../../src/settings/ServerPanel';
 import { useAuth } from '../../src/auth';
 import { useErrorText, useI18n } from '../../src/i18n';
 import { fonts, makeStyles, useTheme, PIGEON_COLOR_SWATCH, PIGEON_EYE_SWATCH, type ThemeColors } from '../../src/theme';
@@ -38,7 +40,7 @@ const stageColors = (c: ThemeColors): Record<string, string> => ({ baby: c.beak,
 
 const peakOf = (values: number[]) => Math.max(0, ...values);
 
-type AdminTab = 'overview' | 'people' | 'pigeons';
+type AdminTab = 'overview' | 'server' | 'people' | 'pigeons';
 
 export default function AdminScreen() {
   const router = useRouter();
@@ -85,9 +87,17 @@ export default function AdminScreen() {
     }, [load]),
   );
 
+  const server = useServerStatus(isAdmin);
+  const refresh = () => {
+    setRefreshing(true);
+    void load();
+    void server.reload();
+  };
+
   const cardStyle = twoColumns ? styles.cardHalf : styles.cardFull;
   const tabs: { value: AdminTab; label: string; icon?: IconName }[] = [
     { value: 'overview', label: t('admin.tabOverview'), icon: twoColumns ? 'stats-chart-outline' : undefined },
+    { value: 'server', label: t('admin.server'), icon: twoColumns ? 'server-outline' : undefined },
     { value: 'people', label: t('admin.tabPeople'), icon: twoColumns ? 'people-outline' : undefined },
     { value: 'pigeons', label: t('admin.tabPigeons'), icon: twoColumns ? 'paw-outline' : undefined },
   ];
@@ -100,10 +110,7 @@ export default function AdminScreen() {
           right={(
             <IconButton
               icon="refresh" label={t('admin.refresh')} disabled={!isAdmin}
-              onPress={() => {
-                setRefreshing(true);
-                void load();
-              }}
+              onPress={refresh}
             />
           )}
         />
@@ -114,7 +121,7 @@ export default function AdminScreen() {
           <Ionicons name="lock-closed-outline" size={40} color={colors.muted} />
           <Text style={styles.errorTitle}>{t('admin.denied')}</Text>
           <Text style={styles.mutedText}>{t('admin.deniedBody')}</Text>
-          <Button title={t('common.back')} variant="secondary" onPress={() => router.replace('/profile' as never)} />
+          <Button title={t('common.back')} variant="secondary" onPress={() => goBack(router, '/profile')} />
         </View>
       ) : loading && !stats ? (
         <View style={styles.centered}>
@@ -142,22 +149,21 @@ export default function AdminScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => {
-                setRefreshing(true);
-                void load();
-              }}
+              onRefresh={refresh}
               tintColor={colors.primary}
             />
           }
         >
           <View style={styles.intro}>
             <Ionicons name="shield-checkmark-outline" size={14} color={colors.greenStrong} />
-            <Text style={styles.subtitle}>{t('admin.subtitle')} {t('admin.updatedAt', { time: formatTime(stats.generatedAt) })}</Text>
+            <Text style={styles.subtitle}>{t('admin.subtitle')} {t('admin.updatedAt', { time: formatTime(tab === 'server' && server.data ? server.data.generatedAt : stats.generatedAt) })}</Text>
           </View>
           {error ? <Text style={styles.inlineError}>{error}</Text> : null}
 
           {tab === 'overview' ? (
             <>
+              <ServerBanner state={server} onPress={() => setTab('server')} />
+
               {/* Hero summary */}
               <View style={styles.heroRow}>
                 <HeroStat
@@ -226,8 +232,7 @@ export default function AdminScreen() {
                 />
               </Card>
 
-              <Card icon="server-outline" title={t('admin.server')} style={cardStyle}>
-                <StatRow label={t('admin.v2.free')} value={stats.media ? formatBytes(stats.media.freeBytes) : '–'} />
+              <Card icon="folder-open-outline" title={t('admin.stored')} style={cardStyle}>
                 <StatRow label={t('admin.v2.files')} value={stats.media ? `${stats.media.files} · ${formatBytes(stats.media.bytes)}` : '–'} />
                 <StatRow label={t('admin.v2.webPush')} value={stats.webPush ?? 0} />
               </Card>
@@ -249,6 +254,8 @@ export default function AdminScreen() {
               </Card>
             </>
           ) : null}
+
+          {tab === 'server' ? <ServerPanel state={server} half={twoColumns} /> : null}
 
           {tab === 'pigeons' ? (
             <>

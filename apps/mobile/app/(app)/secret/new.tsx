@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import type { UserV2 } from '@pigeon/shared';
 import { displayName, useHome, useSecretChats } from '../../../src/data';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { Airmail, Envelope, Facts, ProblemBanner, usePaper } from '../../../src/secret-ui/Parts';
 import { isLive } from '../../../src/secret-ui/view';
-import { Badge, BottomInset, Button, EmptyState, Header, makeStyles, Press, Screen, SearchField, Txt, UserAvatar } from '../../../src/ui';
+import { Badge, BottomInset, Button, EmptyState, Header, makeStyles, Press, Screen, SearchField, Txt, useBackCloses, useHardwareBack, UserAvatar } from '../../../src/ui';
 
 export default function NewSecret() {
   const { username } = useLocalSearchParams<{ username?: string }>();
@@ -28,6 +28,7 @@ export default function NewSecret() {
   const wanted = query.trim().toLowerCase();
   const shown = people.filter((p) => !wanted || p.username.toLowerCase().includes(wanted) || displayName(p).toLowerCase().includes(wanted));
 
+  const focused = useIsFocused();
   const choose = (user: UserV2) => {
     const chatId = live.get(user.id);
     if (chatId !== undefined) router.replace(`/secret/${chatId}` as never);
@@ -54,9 +55,12 @@ export default function NewSecret() {
     }
   };
 
+  const toPeople = person !== null && !username;
+  useHardwareBack(toPeople && focused, () => { if (!busy) setPicked(null); });
+  useBackCloses(toPeople && focused, () => setPicked(null));
   return (
     <Screen>
-      <Header title={t('secret.new')} onBack={person && !username ? () => setPicked(null) : undefined} />
+      <Header title={t('secret.new')} onBack={toPeople ? () => { if (!busy) setPicked(null); } : undefined} />
       <Airmail />
       <ProblemBanner />
       <ScrollView style={paper.root} contentContainerStyle={{ padding: 16, gap: 14, flexGrow: 1 }} keyboardShouldPersistTaps="handled">

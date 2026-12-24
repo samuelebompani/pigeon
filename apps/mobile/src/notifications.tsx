@@ -10,7 +10,7 @@ import { useI18n } from './i18n';
 import { isAppVisible } from './lifecycle';
 import { messagePreview } from './message-preview';
 import { getNotifications } from './native-modules';
-import { openChat } from './navigation';
+import { getCurrentPath, isStarting, openChat, rememberPath } from './navigation';
 import { getPushStatus, syncPushRegistration } from './push';
 import { getActiveFocusChatId, useRealtime } from './realtime';
 import { useSecretChats } from './data';
@@ -61,8 +61,13 @@ export function GlobalNotifier() {
   useEffect(() => {
     // Sealed letters have pages of their own: the chat page does not know them.
     const openFrom = (chatId: number, secret = latest.current.sealed.some((c) => c.chatId === chatId)) => {
-      if (secret) router.navigate(`/secret/${chatId}` as never);
-      else openChat(router, chatId);
+      const target = `/secret/${chatId}`;
+      if (isStarting()) rememberPath(secret ? target : `/chat/${chatId}`);
+      else if (!secret) openChat(router, chatId);
+      else if (getCurrentPath() !== target) {
+        if (Platform.OS !== 'web') router.dismissTo('/home' as never);
+        router.navigate(target as never);
+      }
     };
     if (Platform.OS === 'web') {
       const worker = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;

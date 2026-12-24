@@ -141,11 +141,14 @@ export async function deleteMediaFiles(storageKeys: Array<string | null>): Promi
 }
 
 /** Bytes an unprivileged process can still write next to the uploads. */
-export async function freeDiskBytes(): Promise<number> {
+export const freeDiskBytes = async (): Promise<number> => (await diskSpace()).free;
+
+/** The disk the uploads are on, which the database shares. */
+export async function diskSpace(): Promise<{ free: number; total: number }> {
   const dir = path.resolve(config.uploadDir);
   await fs.mkdir(dir, { recursive: true });
   const stats = await fs.statfs(dir);
-  return stats.bavail * stats.bsize;
+  return { free: stats.bavail * stats.bsize, total: stats.blocks * stats.bsize };
 }
 
 /** Real type from the first bytes: the MIME type sent by the client is never trusted. */

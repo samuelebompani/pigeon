@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { FlatList, Platform, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { KEYBOARD_DISMISS } from '../ui';
 import type { MessageListProps } from './list-types';
 import type { Row } from './rows';
 
@@ -96,7 +97,7 @@ export function MessageList({ rows, renderRow, hasMore, onLoadOlder, onAtEnd, he
       windowSize={9}
       removeClippedSubviews={Platform.OS === 'android'}
       keyboardShouldPersistTaps="handled"
-      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      keyboardDismissMode={KEYBOARD_DISMISS}
       contentContainerStyle={{ paddingVertical: 8, flexGrow: 1 }}
       ListHeaderComponent={<View>{skip === 0 ? tail : null}</View>}
       ListFooterComponent={<View>{head}</View>}

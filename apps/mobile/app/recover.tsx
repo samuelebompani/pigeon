@@ -44,7 +44,7 @@ export default function RecoverScreen() {
       title={t('auth.recover.title')}
       subtitle={t(asking ? 'auth.recover.emailSubtitle' : mode === 'email' ? 'auth.recover.codeSent' : 'auth.recover.subtitle')}
       pose="read"
-      footer={<AuthLink link={t('auth.recover.back')} onPress={() => router.replace('/login' as never)} />}
+      footer={<AuthLink link={t('auth.recover.back')} onPress={() => router.dismissTo('/login' as never)} />}
     >
       <Segmented<Mode>
         label={t('auth.recover.title')} value={mode} onChange={change}

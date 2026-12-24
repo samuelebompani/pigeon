@@ -22,7 +22,7 @@ export default function InviteScreen() {
   }, [router]);
   return (
     <Screen>
-      <Header title={t(code.startsWith('@') ? 'home.invite.person' : 'groups.invite.title')} onBack={() => router.replace('/home' as never)} />
+      <Header title={t(code.startsWith('@') ? 'home.invite.person' : 'groups.invite.title')} />
       <KeyboardScrollView contentContainerStyle={[column, { padding: 16, gap: 16, maxWidth: 520 }]}>
         {code.startsWith('@') ? <PersonCard key={code} username={code.slice(1)} onOpen={open} /> : <GroupInvite key={code} code={code} onOpen={open} />}
         <BottomInset min={16} />

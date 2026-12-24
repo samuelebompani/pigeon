@@ -1,6 +1,7 @@
 // The frame around a game: tutorial, countdown, pause, results.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { useIsFocused } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
   GAME_LINES, pickLine, pigeonVoiceLine, type GameId, type LeaderboardEntry, type PigeonLifeStage, type PigeonPersonality, type PigeonStyle,
@@ -91,12 +92,13 @@ export function Play({
     else onExit();
   }, [busy, paused, onExit]);
   // Browser Back: the first one pauses, the second one leaves the match.
-  useBackCloses(true, leave);
+  const focused = useIsFocused(); // a game under a chat opened from a banner must not take its Back
+  useBackCloses(focused, leave);
   useEffect(() => {
-    if (Platform.OS === 'web') return undefined;
+    if (Platform.OS === 'web' || !focused) return undefined;
     return onHardwareBack(leave);
-  }, [leave]);
-  useKeys(true, (key, down) => {
+  }, [leave, focused]);
+  useKeys(focused, (key, down) => {
     if (!down) return false;
     if (key === 'Escape') {
       leave();
@@ -177,7 +179,7 @@ function Tutorial({ game, name, style, onStart, onBack }: { game: GameId; name: 
     [<Ionicons key="i" name="home-outline" size={26} color="#3B4A6B" />, t('games.race.how2')],
     [<Feather key="i" on size={32} />, t('games.race.how3')],
   ];
-  useKeys(true, (key, down) => {
+  useKeys(useIsFocused(), (key, down) => {
     if (down && (key === 'Enter' || key === ' ')) {
       onStart();
       return true;

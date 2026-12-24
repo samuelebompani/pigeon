@@ -8,7 +8,7 @@ import { chatTitle, useChat, useNest, usePresence, type ChatInfo } from '../data
 import { formatLastSeen } from '../format';
 import { useErrorText, useI18n } from '../i18n';
 import { messagePreview } from '../message-preview';
-import { openChat } from '../navigation';
+import { returnToChat, toChatList } from '../navigation';
 import { useTheme } from '../theme';
 import { BottomInset, ChatAvatar, EmptyState, Header, KeyboardScrollView, ListRow, Press, Screen, Section, SkeletonRows, Txt } from '../ui';
 import { useChatMenu } from './chat-menu';
@@ -24,7 +24,7 @@ export function ChatDetails({ chatId }: { chatId: number }) {
   const router = useRouter();
   const { info, loading, error, gone, reload } = useChat(chatId);
   useEffect(() => {
-    if (gone) router.replace('/home' as never);
+    if (gone) toChatList(router);
   }, [gone, router]);
   return (
     <Screen maxWidth={720}>
@@ -45,7 +45,7 @@ function Details({ info }: { info: ChatInfo }) {
   const [report, setReport] = useState<ReportTarget | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
   const name = chatTitle(info);
-  const menu = useChatMenu(info, { onReport: () => setReport({ userId: info.partner?.id, name }), onSearch: () => openChat(router, chatId) });
+  const menu = useChatMenu(info, { onReport: () => setReport({ userId: info.partner?.id, name }), onSearch: () => returnToChat(router, chatId) });
   const pigeon = info.pigeon?.status === 'active' ? info.pigeon : null;
   const { partner } = info;
   const seen = partner ? (presence.online ? t('common.online') : presence.lastSeenAt ? t('chat.lastSeen', { when: formatLastSeen(presence.lastSeenAt, locale) }) : null) : null;
@@ -91,7 +91,7 @@ function Details({ info }: { info: ChatInfo }) {
 
         <Section title={t('chat.settings')}>
           {info.pinned ? (
-            <ListRow icon="pin-outline" title={t('chat.pinned')} subtitle={plainText(messagePreview(info.pinned as MessageV2, t))} chevron onPress={() => router.navigate(`/chat/${chatId}?msg=${info.pinned?.id}` as never)} />
+            <ListRow icon="pin-outline" title={t('chat.pinned')} subtitle={plainText(messagePreview(info.pinned as MessageV2, t))} chevron onPress={() => returnToChat(router, chatId, info.pinned?.id)} />
           ) : null}
           <ListRow
             icon={menu.muted ? 'notifications-off-outline' : 'notifications-outline'} title={t(menu.muted ? 'home.menu.unmute' : 'home.menu.mute')}

@@ -8,6 +8,7 @@ import { config } from './config';
 import { exec, initDb } from './db';
 import { emitPresence } from './events';
 import { cleanPartialUploads } from './media';
+import { runServerSample, SAMPLE_MS } from './monitor';
 import { runExpiryTick, runMaintenance, runPigeonSpeakTick } from './pigeon-service';
 import { runPostcardTick } from './postcards';
 import { addConnection, isOnline, setPresenceListener } from './realtime';
@@ -22,6 +23,7 @@ const TICKS: Array<[label: string, everyMs: number, run: () => Promise<void>]> =
   ['speak tick', Number(process.env.PIGEON_TICK_MS ?? '20000'), () => runPigeonSpeakTick()],
   ['expiry tick', 10_000, () => runExpiryTick()],
   ['postcard tick', 10_000, () => runPostcardTick()],
+  ['server sample', SAMPLE_MS, () => runServerSample()],
   ['maintenance', 3600_000, () => runMaintenance()],
 ];
 

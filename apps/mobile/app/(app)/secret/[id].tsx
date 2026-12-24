@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Platform, ScrollView, View } from 'react-native';
-import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useHome, useSecretChats, useSecretMessages } from '../../../src/data';
@@ -15,7 +15,7 @@ import { Letter } from '../../../src/secret-ui/Letters';
 import { Airmail, Envelope, Facts, ProblemBanner, TrustBadge, usePaper, type EnvelopeMood } from '../../../src/secret-ui/Parts';
 import { SafetySheet } from '../../../src/secret-ui/SafetySheet';
 import { isRefused, renamedNames, safeIso, trustOf } from '../../../src/secret-ui/view';
-import { Button, Header, IconButton, KeyboardArea, makeStyles, Press, Screen, Txt, useDialog, useTheme, UserAvatar, onHardwareBack } from '../../../src/ui';
+import { Button, Header, IconButton, KEYBOARD_DISMISS, KeyboardArea, makeStyles, Press, Screen, Txt, useDialog, useTheme, UserAvatar, onHardwareBack, useBackCloses } from '../../../src/ui';
 
 export default function SecretChat() {
   const chatId = Number(useLocalSearchParams<{ id: string }>().id);
@@ -67,6 +67,7 @@ export default function SecretChat() {
     if (!focused || Platform.OS !== 'android') return undefined;
     return onHardwareBack(leave);
   }, [focused, leave]);
+  useBackCloses(focused, leave); // the browser's Back too
   const startNew = () => partner && router.replace(`/secret/new?username=${encodeURIComponent(partner.username)}` as never);
   const close = async (then: () => void) => {
     if (!manager || !(await confirm({ title: t('secret.closeTitle'), body: t('secret.closeBody', { name }), confirmLabel: t('secret.closeConfirm'), danger: true }))) return;
@@ -121,6 +122,8 @@ export default function SecretChat() {
   const open = chat?.status === 'open';
   return (
     <Screen>
+      {/* The iPhone swipe would go to the page before, the arrow goes to the normal chat: one way only. */}
+      <Stack.Screen options={{ gestureEnabled: normalChat === null }} />
       <Header
         title={name || t('secret.title')} subtitle={open && chat ? <TrustBadge chat={chat} /> : t('secret.title')} onBack={leave}
         left={partner ? <UserAvatar user={partner} size={38} /> : undefined} onPressTitle={open ? () => setSafety(true) : undefined} titleLabel={`${name}. ${t('secret.number')}`}
@@ -217,7 +220,7 @@ function Thread({ chat, onSafety, onRestart }: { chat: SecretChatView; onSafety:
         keyExtractor={(item) => String(item.letter.id)}
         renderItem={({ item }) => <Letter letter={item.letter} day={item.day} name={name} onRetry={retry} />}
         contentContainerStyle={{ paddingVertical: 12, flexGrow: items.length ? 0 : 1 }}
-        keyboardDismissMode="on-drag"
+        keyboardDismissMode={KEYBOARD_DISMISS}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={loading ? undefined : (
           <View style={{ padding: 16, gap: 14, alignItems: 'center' }}>

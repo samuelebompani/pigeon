@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
 import { View } from 'react-native';
-import { usePreventRemove, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { AVATAR_COLOR_HEX, AVATAR_COLORS, AVATAR_IDS, BIO_MAX, DISPLAY_NAME_MAX, normalizeAvatarId } from '@pigeon/shared';
 import { displayName, uploadAvatar, useSettings } from '../../../src/data';
 import { useAction } from '../../../src/home/useAction';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { goBack } from '../../../src/navigation';
+import { useUnsavedChanges } from '../../../src/leave-guard';
 import { fieldOf, isValidUsername } from '../../../src/settings/logic';
 import { PhotoButton } from '../../../src/settings/PhotoButton';
 import { SettingsPage } from '../../../src/settings/SettingsPage';
-import { Avatar, Button, Field, makeStyles, Press, Section, Txt, useBackCloses, useDialog, useTheme, UserAvatar, useToast } from '../../../src/ui';
+import { Avatar, Button, Field, makeStyles, Press, Section, Txt, useTheme, UserAvatar, useToast } from '../../../src/ui';
 
 export default function EditProfileScreen() {
   const { t } = useI18n();
@@ -24,19 +24,10 @@ export default function EditProfileScreen() {
   const [username, setUsername] = useState(me?.username ?? '');
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const dialog = useDialog();
   const router = useRouter();
   const changed = me !== null && (name.trim() !== (me.displayName ?? '') || bio.trim() !== me.bio || username.trim() !== me.username);
-  const ask = () => dialog.confirm({
-    title: t('settings.unsaved.title'), body: t('settings.unsaved.body'), confirmLabel: t('settings.unsaved.leave'), cancelLabel: t('settings.unsaved.stay'), danger: true,
-  });
-  const allow = usePreventRemove(changed, ({ repeat }) => void ask().then((leave) => leave && repeat()));
-  // The browser's own Back button does not ask the navigator first.
-  useBackCloses(changed, () => void ask().then((leave) => {
-    if (!leave) return;
-    allow();
-    goBack(router, '/profile');
-  }));
+  useUnsavedChanges(changed, { title: t('settings.unsaved.title'), body: t('settings.unsaved.body') }, '/profile');
+
   if (!me) return null;
   const save = async () => {
     if (!isValidUsername(username)) {

@@ -9,9 +9,10 @@ import { PeoplePicker } from '../../src/groups/PeoplePicker';
 import { column } from '../../src/home/column';
 import { useAction } from '../../src/home/useAction';
 import { useI18n } from '../../src/i18n';
+import { useUnsavedChanges } from '../../src/leave-guard';
 import { openChat } from '../../src/navigation';
 import { PhotoButton } from '../../src/settings/PhotoButton';
-import { BottomInset, Button, Field, Header, KeyboardScrollView, Screen, Txt } from '../../src/ui';
+import { BottomInset, Button, Field, Header, KeyboardScrollView, Screen, Txt, useDialog } from '../../src/ui';
 
 export default function NewGroupScreen() {
   const { t } = useI18n();
@@ -22,6 +23,10 @@ export default function NewGroupScreen() {
   const [photo, setPhoto] = useState<LocalFile | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const begun = title.trim() !== '' || people.length > 0 || photo !== null;
+  const allow = useUnsavedChanges(begun, { title: t('groups.unsaved.title'), body: t('groups.unsaved.body') });
+
+
   const create = () => {
     const name = title.trim();
     if (!name) {
@@ -30,6 +35,7 @@ export default function NewGroupScreen() {
     }
     void run('create', async () => {
       const { chatId } = await groups.create(name, people.map((p) => p.username));
+      allow();
       router.dismissTo('/home' as never);
       openChat(router, chatId);
       // The group exists already: a picture that fails must not look like a failed group.

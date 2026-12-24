@@ -1,6 +1,6 @@
 // The UI kit. Import from here: import { Button, Screen } from '../../src/ui';
 export { Avatar, ChatAvatar, UserAvatar, type AvatarProps } from './Avatar';
-export { useBackCloses } from './back';
+export { useBackCloses, useEscape } from './back';
 export { closedKeyboard, onHardwareBack, useHardwareBack } from './hardware-back';
 export { Button, IconButton, type ButtonProps, type ButtonVariant, type IconName } from './Button';
 export {
@@ -12,7 +12,7 @@ export { BubbleBoundary, ErrorBoundary, RootErrorBoundary } from './ErrorBoundar
 export { Field, SearchField, type FieldProps } from './Field';
 export { Header } from './Header';
 export { useKeyboardVisible, useReducedMotion, useWide } from './hooks';
-export { BottomInset, KeyboardArea, KeyboardScrollView } from './KeyboardArea';
+export { BottomInset, KEYBOARD_DISMISS, KeyboardArea, KeyboardScrollView } from './KeyboardArea';
 export { setListPane, type ListPaneProps } from './list-pane';
 export { Menu, type MenuItem, type MenuProps } from './Menu';
 export { Press, type PressProps } from './Press';

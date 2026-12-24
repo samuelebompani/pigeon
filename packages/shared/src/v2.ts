@@ -213,3 +213,21 @@ export type InvitePreview = {
   title: string; description: string; avatarUrl: string | null; memberCount: number; alreadyMember: boolean; chatId: number | null;
 };
 export type WebPushPayload = { title: string; body: string; tag: string; data: { chatId: number } };
+
+/** Admin page: the state of the machine. Numbers only, never who. */
+export type ServerLevel = 'ok' | 'warn' | 'bad';
+export type ServerProblem = { code: 'disk' | 'memory' | 'app' | 'cpu' | 'database' | 'slow' | 'errors' | 'logins'; level: 'warn' | 'bad' };
+export type ServerHistorySlot = { at: string; cpu: number; memory: number; online: number; requests: number; errors: number; failedLogins: number };
+export type AdminServer = {
+  generatedAt: string; level: ServerLevel; problems: ServerProblem[];
+  machine: { cpuPercent: number; cores: number; memoryUsed: number; memoryTotal: number; diskFree: number; diskTotal: number; uptimeS: number };
+  /** `memoryLimit` is null without a container limit. */
+  app: { memory: number; memoryLimit: number | null; uptimeS: number; responseMs: number; longestPauseMs: number };
+  database: { bytes: number; connections: number; answerMs: number };
+  access: {
+    online: number; devices24h: number; devices7d: number; logins24h: number; failedLogins24h: number;
+    signups24h: number; requests24h: number; errors24h: number;
+  };
+  /** Half hours of the last day, oldest first. Null where the server was off. */
+  history: Array<ServerHistorySlot | null>;
+};

@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHome } from '../data/hooks';
 import { useI18n } from '../i18n';
+import { unlessUnsaved } from '../navigation';
 import { useTheme } from '../theme';
 import { Badge } from './controls';
 import type { IconName } from './Button';
@@ -104,7 +105,7 @@ export function NavRail() {
           vertical
           item={item}
           active={(item.name === 'profile') === /^\/(profile|settings|admin)/.test(path)}
-          onPress={() => router.navigate(`/${item.name}` as never)}
+          onPress={() => unlessUnsaved(() => router.dismissTo(`/${item.name}` as never))}
         />
       ))}
     </View>

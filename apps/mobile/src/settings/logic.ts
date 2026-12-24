@@ -67,3 +67,12 @@ export function formatBytes(bytes: number): string {
   }
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
+
+/** "3 d 4 h", "4 h 12 min", "12 min": the two biggest parts. International symbols, the same in every language. */
+export function formatUptime(seconds: number): string {
+  const minutes = Math.max(0, Math.floor(seconds / 60));
+  const [d, h, m] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60];
+  if (d > 0) return h > 0 ? `${d} d ${h} h` : `${d} d`;
+  if (h > 0) return m > 0 ? `${h} h ${m} min` : `${h} h`;
+  return `${m} min`;
+}

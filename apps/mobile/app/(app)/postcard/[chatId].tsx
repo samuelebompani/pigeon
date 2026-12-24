@@ -8,12 +8,12 @@ import { FlyingPip, type FlyingPipHandle } from '../../../src/components/FlyingP
 import { Pip } from '../../../src/components/Pip';
 import { displayName, messages as messageActions, useChat, useMessages, useNest, useOnline, useSettings } from '../../../src/data';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { goBack, openChat } from '../../../src/navigation';
+import { goBack, returnToChat, toChatList } from '../../../src/navigation';
 import { AwayNotice, EmptyNest } from '../../../src/nest/Adopt';
 import { useAway } from '../../../src/nest/useAway';
 import { minutesLeft, shortDuration, type FlightSeconds } from '../../../src/postcard/flight';
 import { PostcardFace } from '../../../src/postcard/PostcardFace';
-import { BottomInset, Button, EmptyState, Field, haptic, Header, KeyboardArea, makeStyles, Press, Screen, Skeleton, Txt, useReducedMotion } from '../../../src/ui';
+import { BottomInset, Button, EmptyState, Field, haptic, Header, KEYBOARD_DISMISS, KeyboardArea, makeStyles, Press, Screen, Skeleton, Txt, useReducedMotion } from '../../../src/ui';
 import { NATIVE_DRIVER } from '../../../src/ui/hooks';
 
 /** A postcard is short: it has to fit on the card. */
@@ -55,7 +55,7 @@ export default function PostcardScreen() {
   const leave = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (gone) goBack(router);
+    if (gone) toChatList(router);
   }, [gone, router]);
   // Leaving the screen does not throw away what was written. After the take-off there is nothing left to keep.
   useEffect(() => {
@@ -164,13 +164,13 @@ export default function PostcardScreen() {
         <Txt color="muted" center style={{ maxWidth: 380 }}>
           {online ? t('postcard.sentBody', { time: t(`postcard.time.${flight}`) }) : t('postcard.offline', { name })}
         </Txt>
-        <Button title={t('postcard.seeChat')} size="lg" onPress={() => openChat(router, chatId)} />
+        <Button title={t('postcard.seeChat')} size="lg" onPress={() => returnToChat(router, chatId)} />
       </ScrollView>
     );
   } else if (!pigeon) {
     body = <EmptyState art={<EmptyNest />} title={t('postcard.noPigeonTitle')} body={t('postcard.noPigeonBody')} action={{ title: t('postcard.noPigeonCta'), onPress: () => router.push(`/nest/${chatId}` as never) }} />;
   } else if (away && !flying && stage === 'write') {
-    body = <AwayNotice name={name} back={away.back} note={text.trim() ? t('postcard.draftKept') : undefined} action={{ title: t('postcard.seeChat'), onPress: () => openChat(router, chatId) }} />;
+    body = <AwayNotice name={name} back={away.back} note={text.trim() ? t('postcard.draftKept') : undefined} action={{ title: t('postcard.seeChat'), onPress: () => returnToChat(router, chatId) }} />;
   } else if (flying?.postcard && stage === 'write') {
     body = (
       <ScrollView contentContainerStyle={[styles.page, styles.sent]}>
@@ -178,7 +178,7 @@ export default function PostcardScreen() {
         <Txt variant="hero" center testID="postcard-flying">{t('postcard.flyingTitle')}</Txt>
         <Txt color="muted" center style={{ maxWidth: 380 }}>{t('postcard.flyingBody', { time: shortDuration(minutesLeft(flying.postcard, now) * 60) })}</Txt>
         <PostcardFace design={flying.postcard.design} content={flying.content} from={me ? displayName(me) : null} date={flying.createdAt} width={Math.min(width - 72, 300)} pigeon={pigeon.style} maxLines={4} />
-        <Button title={t('postcard.seeChat')} size="lg" onPress={() => openChat(router, chatId)} />
+        <Button title={t('postcard.seeChat')} size="lg" onPress={() => returnToChat(router, chatId)} />
       </ScrollView>
     );
   } else {
@@ -219,7 +219,7 @@ export default function PostcardScreen() {
     );
     body = (
       <KeyboardArea offset={insets.top + 60}>
-        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={[styles.page, wide ? styles.wide : null]}>
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode={KEYBOARD_DISMISS} contentContainerStyle={[styles.page, wide ? styles.wide : null]}>
           {preview}
           {form}
         </ScrollView>

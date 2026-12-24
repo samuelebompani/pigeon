@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { ActivityIndicator, Image, Platform, StyleSheet, View } from 'react-native';
-import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
+import { Stack, usePathname, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -15,7 +15,7 @@ import type { Locale } from '@pigeon/shared';
 import { AuthProvider, useAuth } from '../src/auth';
 import { DataBridge } from '../src/data/DataBridge';
 import { I18nProvider } from '../src/i18n';
-import { isInvited, rememberPath, takePendingPath } from '../src/navigation';
+import { isInvited, rememberPath, setCurrentPath, takePendingPath } from '../src/navigation';
 import { GlobalNotifier } from '../src/notifications';
 import { ThemeProvider, useTheme } from '../src/theme';
 import { ToastProvider } from '../src/toast';
@@ -62,21 +62,28 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   const router = useRouter();
   const path = usePathname();
   const first = useSegments()[0] as string | undefined;
+  setCurrentPath(path, useRootNavigationState());
   const signedIn = session !== null;
   const hasCodes = Boolean(pendingRecoveryCodes?.length);
 
+  const wasSignedIn = useRef(false);
   useEffect(() => {
+    if (signedIn) wasSignedIn.current = true;
     // "/" redirects by itself (app/index.tsx).
     if (booting || first === undefined) return;
     if (!signedIn) {
       if (PUBLIC.has(first)) return;
       // Opened from an invite or a notification: go there after signing in.
-      rememberPath(path);
+      rememberPath(path, !wasSignedIn.current);
+      wasSignedIn.current = false;
+      if (router.canDismiss()) router.dismissAll();
       // Somebody with an invite is probably new; the sign-up page links to the login.
       router.replace((isInvited() ? '/register' : '/login') as never);
       return;
     }
     if (first === 'login' || first === 'register' || first === 'recover') {
+      // Recover was opened over the login page: nothing of the two may stay behind the chats.
+      if (router.canDismiss()) router.dismissAll();
       router.replace((hasCodes ? '/recovery-kit' : '/home') as never);
       return;
     }

@@ -7,6 +7,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeyboardVisible, useWebKeyboardInset } from './hooks';
 
 /**
+ * Dragging a list or a form closes the keyboard, on phones only. In a browser "on-drag" means any scrolling, also the
+ * one the browser does by itself to show the field just touched: the keyboard would close as soon as it opens.
+ */
+export const KEYBOARD_DISMISS = Platform.select({ web: 'none', ios: 'interactive', default: 'on-drag' } as const);
+
+/**
  * Shrinks its content above the keyboard. Android draws edge to edge, so there too the window no longer
  * resizes by itself. `offset` is how far below the top of the window this view starts: the status bar when
  * nothing is said, plus the header when that is outside. Too small and the keyboard covers the bottom.
@@ -69,7 +75,7 @@ export function KeyboardScrollView({
       <ScrollView
         ref={scrollRef}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        keyboardDismissMode={KEYBOARD_DISMISS}
         {...props}
       >
         <KeyboardScrollContext.Provider value={scrollToInput}>{children}</KeyboardScrollContext.Provider>

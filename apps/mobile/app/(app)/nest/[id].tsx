@@ -6,7 +6,7 @@ import { normalisePigeonStyle, PIGEON_NAME_MAX, unlocksAtLevel, type DovecotePig
 import { PigeonIcon } from '../../../src/art/icons';
 import { chatTitle, displayName, nest as nestActions, useChat, useNest, useSettings } from '../../../src/data';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { goBack, openChat } from '../../../src/navigation';
+import { goBack, returnToChat, toChatList } from '../../../src/navigation';
 import { AdoptIntro, AdoptScene, AwayScene, Dovecote, EmptyNest, RequestCard, Reveal } from '../../../src/nest/Adopt';
 import { DressingRoom } from '../../../src/nest/DressingRoom';
 import { unlockNames } from '../../../src/nest/names';
@@ -33,7 +33,7 @@ export default function NestScreen() {
   const [width, setWidth] = useState(0);
 
   useEffect(() => {
-    if (gone) goBack(router);
+    if (gone) toChatList(router);
   }, [gone, router]);
 
   // Accepted elsewhere: the progress comes with the next read.
@@ -50,7 +50,7 @@ export default function NestScreen() {
   if (closed) {
     body = (
       <Centered onBack={back}>
-        <EmptyState art={<EmptyNest />} title={t('pigeon.nest')} body={t('pigeon.notInChat')} action={{ title: t('pigeon.backToChat'), onPress: () => openChat(router, chatId) }} />
+        <EmptyState art={<EmptyNest />} title={t('pigeon.nest')} body={t('pigeon.notInChat')} action={{ title: t('pigeon.backToChat'), onPress: () => returnToChat(router, chatId) }} />
       </Centered>
     );
   } else if (!nest || width === 0) {
@@ -61,7 +61,7 @@ export default function NestScreen() {
       </Centered>
     ) : (
       <View style={{ gap: 14 }}>
-        <Skeleton height={380} radius={0} />
+        <Loading onBack={back} />
         <View style={{ paddingHorizontal: 16, gap: 14 }}><Skeleton height={88} radius={22} /><Skeleton height={90} radius={22} /></View>
       </View>
     );
@@ -73,6 +73,18 @@ export default function NestScreen() {
     <Screen edges={['left', 'right']} maxWidth={920}>
       <View style={[styles.root, { backgroundColor: colors.bg }]} onLayout={onLayout}>{body}</View>
     </Screen>
+  );
+}
+
+/** The sky while it loads, with a way out: on a bad connection it may take long. */
+function Loading({ onBack }: { onBack: () => void }) {
+  const { t } = useI18n();
+  const { top } = useSafeAreaInsets();
+  return (
+    <View>
+      <Skeleton height={380} radius={0} />
+      <IconButton icon="chevron-back" label={t('common.back')} tone="soft" onPress={onBack} style={{ position: 'absolute', left: 8, top: top + 8 }} />
+    </View>
   );
 }
 
@@ -217,7 +229,7 @@ function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width
     if (await confirm({ title: t('pigeon.dovecoteSwapTitle'), body: t('nest.swapNote', { old: name }), confirmLabel: t('pigeon.dovecoteOpen') })) setSheet('dovecote');
   };
   const go = (where: 'chat' | 'game' | 'postcard') => {
-    if (where === 'chat') openChat(router, chatId);
+    if (where === 'chat') returnToChat(router, chatId);
     else router.push(`/${where === 'game' ? 'games' : 'postcard'}/${chatId}` as never);
   };
 
@@ -241,7 +253,7 @@ function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width
         </View>
       ) : <View style={{ flex: 1 }} />}
       {active && progress ? <LevelRing progress={progress} onPress={() => setSheet('level')} />
-        : <IconButton icon="chatbubble-ellipses-outline" label={t('pigeon.backToChat')} tone="soft" style={styles.floating} onPress={() => openChat(router, chatId)} />}
+        : <IconButton icon="chatbubble-ellipses-outline" label={t('pigeon.backToChat')} tone="soft" style={styles.floating} onPress={() => returnToChat(router, chatId)} />}
     </View>
   );
 

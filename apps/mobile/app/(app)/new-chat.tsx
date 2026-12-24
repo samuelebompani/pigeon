@@ -60,7 +60,7 @@ export default function NewChatScreen() {
         {looking ? <PersonCard key={looking} username={looking} onOpen={open} /> : null}
         {!text.trim() ? (
           <Section>
-            <ListRow icon="people" title={t('home.new.group')} subtitle={t('home.new.groupBody')} chevron onPress={() => router.navigate('/new-group' as never)} />
+            <ListRow icon="people" title={t('home.new.group')} subtitle={t('home.new.groupBody')} chevron onPress={() => router.dismissTo('/new-group' as never)} />
             <ListRow icon="lock-closed" title={t('secret.title')} subtitle={t('home.new.secretBody')} chevron onPress={() => router.navigate('/secret' as never)} />
           </Section>
         ) : null}

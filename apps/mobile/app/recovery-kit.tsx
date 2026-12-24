@@ -46,7 +46,7 @@ export default function RecoveryKitScreen() {
           ) : (
             <>
               <Button title={t('auth.recoveryKit.goHome')} size="lg" fullWidth onPress={() => router.replace('/home' as never)} />
-              <Button title={t('auth.recoveryKit.goProfile')} variant="secondary" fullWidth onPress={() => router.replace('/settings/security' as never)} />
+              <Button title={t('auth.recoveryKit.goProfile')} variant="secondary" fullWidth onPress={() => router.replace('/settings/security' as never, { withAnchor: true })} />
             </>
           )}
         </View>

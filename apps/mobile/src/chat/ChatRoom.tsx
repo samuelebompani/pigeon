@@ -12,12 +12,12 @@ import {
 } from '../data';
 import { useErrorText, useI18n } from '../i18n';
 import { useAppVisible } from '../lifecycle';
-import { goBack } from '../navigation';
+import { goBack, toChatList } from '../navigation';
 import { setFocusChat, useRealtime } from '../realtime';
 import { copyText } from '../share';
 import { makeStyles, useTheme } from '../theme';
 import {
-  BottomInset, EmptyState, Header, KeyboardArea, Press, Screen, SkeletonRows, Txt, useDialog, useToast, type MenuItem,
+  BottomInset, EmptyState, Header, KeyboardArea, Press, Screen, SkeletonRows, Txt, useDialog, useToast, type MenuItem, useBackCloses, useEscape, useHardwareBack,
 } from '../ui';
 import { ChatHeader, Gate, PinnedBar, SearchBar } from './ChatBars';
 import { Composer } from './Composer';
@@ -52,7 +52,7 @@ export function ChatScreen({ chatId }: { chatId: number }) {
     if (!gone || left.current) return;
     left.current = true;
     showToast(t('error.chat.not_found'), { tone: 'error' });
-    router.replace('/home' as never);
+    toChatList(router);
   }, [gone, router, showToast, t]);
   if (!info || !me) {
     return (
@@ -336,6 +336,9 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
   const loadMore = useCallback(() => void loadOlder(), [loadOlder]);
   const pictures = useMemo(() => messages.filter((m) => !m.pending && !m.deletedAt && (m.media?.kind === 'image' || m.media?.kind === 'video')), [messages]);
   const chatMenu = useChatMenu(info, { onReport: () => setReport({ userId: info.partner?.id, name: title }), onSearch: () => setSearching(true) });
+  useHardwareBack(searching && focused, () => setSearching(false));
+  useBackCloses(searching && focused, () => setSearching(false));
+  useEscape(searching && focused, () => setSearching(false));
   const openInfo = () => router.push(`/chat/${chatId}/info` as never);
 
   const head = (
@@ -393,7 +396,7 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
           {info.canSend ? (
             <>
               <Composer
-                title={title} active={focused && !searching && (menu === null || menu.fromKeys) && viewing === null} editing={editing} replying={quoted} onEndEdit={() => setEditing(null)} onEditAgain={(message) => setEditing((now) => now ?? message)}
+                title={title} active={focused && !searching && (menu === null || menu.fromKeys) && viewing === null} editing={editing} replying={quoted} replyIsNew={replying !== null} onEndEdit={() => setEditing(null)} onEditAgain={(message) => setEditing((now) => now ?? message)}
                 onCancelReply={cancelReply} onEditLast={editLast} onSent={onSent} postcardBlock={postcardBlock}
               />
               <View style={styles.inset}><BottomInset /></View>

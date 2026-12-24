@@ -1,7 +1,8 @@
 # Instructions for AI assistants
 
-You are reading Pigeon 2, a finished rewrite of the app in the owner's repository. Your likely job is to put this code
-in place of version 1 and help the owner release it. Do not rewrite or "improve" it unless asked.
+You are reading Pigeon 2, a finished rewrite of the app. It is already on the owner's GitHub, on `master`. This zip is an
+**update** of it. Your likely job is to put it on a branch and help the owner release it. Do not rewrite or "improve" it
+unless asked.
 
 ## Hard rules
 1. **Never push or merge to `master` without the owner's explicit yes.** A push to `master` upgrades the live server.
@@ -10,11 +11,14 @@ in place of version 1 and help the owner release it. Do not rewrite or "improve"
 4. Never run `npm audit fix --force` and do not upgrade Expo, React or React Native: the versions belong together.
 5. If a step fails, stop, show the exact error to the owner and wait. Do not skip checks.
 
-## Task: replace version 1 with this code
+## Task: put this update on GitHub
 Run in a clean clone of the owner's repository (`git status` must show nothing). `ZIP` is the full path of `pigeon-2.zip`.
+This zip was made from `master` at commit `e7652b1` and contains everything in it.
 ```bash
-git switch -c pigeon-2
-git rm -rq .              # needed: version 2 deletes many old files. They stay in the git history
+git switch master && git pull
+git log --oneline e7652b1..HEAD   # expected: nothing. If it lists commits: stop, they are not in the zip. Ask the owner
+git switch -c pigeon-2-update
+git rm -rq .              # so that files deleted by the update do not stay
 unzip -q "$ZIP"           # no top folder: files land in the repository root
 ls AGENTS.md package.json apps/server apps/mobile packages/shared   # all must exist
 npm ci                    # Node 22
@@ -22,11 +26,20 @@ npm run typecheck         # expected: no errors
 npm test                  # expected: 0 failures (2 skipped tests are normal)
 git add -A
 git status --short | grep -E "node_modules|\.env$"   # expected: nothing
-git commit -m "Pigeon 2"
+git commit -m "Server status for admins, back navigation, login keyboard"
 ```
-Then stop and tell the owner that the branch `pigeon-2` is ready and nothing is online yet.
+Then stop and tell the owner that the branch `pigeon-2-update` is ready and nothing is online yet.
 
-## Task: release (in this order; ask before each step)
+## What is in this update
+- Admin page: a "Server" tab (memory, processor, disk, logins, errors, database). Migration `007_server_samples` runs by itself.
+- Back: arrow, Android's button and the browser's Back go to the same place. Test: `apps/mobile/test/back-stack.test.ts`.
+- Website: the keyboard no longer closes on the login page (`KEYBOARD_DISMISS` in `src/ui/KeyboardArea.tsx`).
+  The earlier fix in `src/ui/hooks.ts` and the pinned `overrides` in `package.json` are kept.
+
+To release it: merge to `master` after the owner's yes (the server upgrades itself), then build a new APK (step 1 below).
+The new APK contains the Back fixes; the old one keeps working.
+
+## Task: first release of version 2 (only if the server still runs version 1; ask before each step)
 0. **Ask the owner: "How was version 1 installed on the phones, from Google Play or from an APK file?"**
    From an APK built with this Expo project: the new APK should install over it. From Google Play: it may be refused
    ("app not installed"). Then version 1 must be uninstalled first, and people log in again with their password.

@@ -1,6 +1,6 @@
 // Account calls that no other screen needs. They live here so screens never talk to the API themselves.
 import { useMemo } from 'react';
-import type { AdminStats, Me, RecoveryCodesPayload, RecoveryCodesStatus, SessionInfo, SessionPayload } from '@pigeon/shared';
+import type { AdminServer, AdminStats, Me, RecoveryCodesPayload, RecoveryCodesStatus, SessionInfo, SessionPayload } from '@pigeon/shared';
 import { api, getApiSession } from '../api';
 import { useAuth } from '../auth';
 import { chats } from '../data';
@@ -29,6 +29,7 @@ export const account = {
     if (result?.chat) await chats.unblock(result.chat.id);
   },
   adminStats: () => api<AdminStatsV2>('/api/admin/stats'),
+  adminServer: () => api<AdminServer>('/api/admin/server'),
 };
 
 /** Calls that also change the session kept on this device. */

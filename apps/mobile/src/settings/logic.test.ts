@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkRegistration, deviceLabel, fieldOf, formatBytes, formatRecoveryCode, isPhoneAgent, isValidPassword } from './logic';
+import { checkRegistration, deviceLabel, fieldOf, formatBytes, formatUptime, formatRecoveryCode, isPhoneAgent, isValidPassword } from './logic';
 
 test('server answers land under the right field', () => {
   assert.equal(fieldOf({ code: 'auth.username_taken' }), 'username');
@@ -39,4 +39,9 @@ test('sizes', () => {
   assert.equal(formatBytes(0), '0 B');
   assert.equal(formatBytes(1536), '1.5 KB');
   assert.equal(formatBytes(25 * 1024 * 1024), '25 MB');
+});
+
+test('how long the server has been on', () => {
+  assert.deepEqual([0, 59 * 60, 3600, 3600 * 4 + 720, 86400 * 3, 86400 * 3 + 3600 * 4 + 60].map(formatUptime),
+    ['0 min', '59 min', '1 h', '4 h 12 min', '3 d', '3 d 4 h']);
 });

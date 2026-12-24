@@ -9,7 +9,7 @@ import { GamePoster } from '../../../src/games/GameArt';
 import { Play } from '../../../src/games/Play';
 import { useSubmit } from '../../../src/games/useSubmit';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { goBack, openChat } from '../../../src/navigation';
+import { goBack, returnToChat, toChatList } from '../../../src/navigation';
 import { AwayNotice, EmptyNest } from '../../../src/nest/Adopt';
 import { useDayPart } from '../../../src/nest/NestScene';
 import { useAway } from '../../../src/nest/useAway';
@@ -35,7 +35,7 @@ export default function GamesScreen() {
   const [game, setGame] = useState<GameId | null>(() => GAMES.find((id) => id === params.game) ?? null);
 
   useEffect(() => {
-    if (gone) goBack(router);
+    if (gone) toChatList(router);
   }, [gone, router]);
 
   const pigeon = nest?.pigeon?.status === 'active' ? nest.pigeon : null;
@@ -55,7 +55,7 @@ export default function GamesScreen() {
         action={{ title: t('postcard.noPigeonCta'), onPress: () => router.push(`/nest/${chatId}` as never) }} />
     );
   } else if (away) {
-    body = <AwayNotice name={name} back={away.back} action={{ title: t('pigeon.backToChat'), onPress: () => openChat(router, chatId) }} />;
+    body = <AwayNotice name={name} back={away.back} action={{ title: t('pigeon.backToChat'), onPress: () => returnToChat(router, chatId) }} />;
   } else if (width > 0) {
     const wide = width >= 700;
     const card = wide ? (Math.min(width, 980) - 46) / 2 : width - 32;
@@ -107,7 +107,7 @@ export default function GamesScreen() {
             onChallenge={(score) => {
               void messages.send(chatId, { content: t(`games.challengeText.${game}`, { points: t('games.points', { count: score }), name }) });
               setGame(null);
-              openChat(router, chatId);
+              returnToChat(router, chatId);
             }}
           />
         ) : body}

@@ -6,6 +6,7 @@ import { MIGRATION_003 } from './migrations/003_indexes';
 import { MIGRATION_004 } from './migrations/004_kept_looks';
 import { MIGRATION_005 } from './migrations/005_thumb_bytes';
 import { MIGRATION_006 } from './migrations/006_revoked_sessions';
+import { MIGRATION_007 } from './migrations/007_server_samples';
 
 // Applied once, in order. Never edit a migration that has been deployed: add a new one.
 const MIGRATIONS: Array<{ id: number; sql: string }> = [
@@ -14,6 +15,7 @@ const MIGRATIONS: Array<{ id: number; sql: string }> = [
   { id: 4, sql: MIGRATION_004 },
   { id: 5, sql: MIGRATION_005 },
   { id: 6, sql: MIGRATION_006 },
+  { id: 7, sql: MIGRATION_007 },
 ];
 
 // Return timestamps as JS Date objects (and BIGINT ids as numbers, safe here).

@@ -8,7 +8,7 @@ import { useErrorText, useI18n } from '../i18n';
 import { messagePreview } from '../message-preview';
 import { fonts, makeStyles, useTheme } from '../theme';
 import {
-  haptic, IconButton, MAX_VOICE_MS, Menu, Press, Segmented, Txt, useBackCloses, useHardwareBack, useToast, useVoicePermission, useWide, VoiceRecorder,
+  haptic, IconButton, MAX_VOICE_MS, Menu, Press, Segmented, Txt, useBackCloses, useEscape, useHardwareBack, useToast, useVoicePermission, useWide, VoiceRecorder,
   type VoiceRecorderHandle, type VoiceRecording,
 } from '../ui';
 import { pickFiles, pickPhotos, takePhoto, type Picked } from './attachments';
@@ -37,6 +37,8 @@ export type ComposerProps = {
   /** The new text did not arrive: back to editing, with what was written. */
   onEditAgain: (message: ChatMessage) => void;
   onCancelReply: () => void;
+  /** Started now, not kept with the draft: Back cancels only this one. */
+  replyIsNew: boolean;
   /** Arrow up in an empty field. */
   onEditLast: () => void;
   /** After every message that left, to scroll down and let the pigeon show off. */
@@ -45,7 +47,7 @@ export type ComposerProps = {
   postcardBlock: string | null;
 };
 
-export function Composer({ title, active, editing, replying, onEndEdit, onEditAgain, onCancelReply, onEditLast, onSent, postcardBlock }: ComposerProps) {
+export function Composer({ title, active, editing, replying, replyIsNew, onEndEdit, onEditAgain, onCancelReply, onEditLast, onSent, postcardBlock }: ComposerProps) {
   const { chatId, members, isGroup, myId, pigeonName } = useRoom();
   const { t } = useI18n();
   const { colors, scheme } = useTheme();
@@ -295,10 +297,18 @@ export function Composer({ title, active, editing, replying, onEndEdit, onEditAg
   }, []);
 
   // --- Panels ----------------------------------------------------------------------------------
-  // Back closes the emoji and stickers before it leaves the chat.
+  // Back closes the emoji, a recording, an edit or a reply before it leaves the chat.
   const onScreen = useIsFocused();
-  useBackCloses(panel !== null && onScreen, () => setPanel(null));
-  useHardwareBack(panel !== null && onScreen, () => setPanel(null));
+  const modeOpen = onScreen && (panel !== null || recording !== null || editing !== null || (replying !== null && replyIsNew));
+  const closeMode = () => {
+    if (panel !== null) setPanel(null);
+    else if (recording !== null) recorder.current?.finish(false);
+    else if (editing) onEndEdit();
+    else onCancelReply();
+  };
+  useBackCloses(modeOpen, closeMode);
+  useHardwareBack(modeOpen, closeMode);
+  useEscape(modeOpen && active, closeMode);
   const togglePanel = () => {
     if (panel) {
       setPanel(null);

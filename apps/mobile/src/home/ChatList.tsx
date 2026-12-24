@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, Platform, RefreshControl, ScrollView, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import type { ConversationV2 } from '@pigeon/shared';
 import { EmptyArt, PipPoster } from '../art';
@@ -8,8 +8,9 @@ import { chats, chatTitle, displayName, groups, isMuted, useHome, useOnline, use
 import { useErrorText, useI18n } from '../i18n';
 import { openChat } from '../navigation';
 import {
+  KEYBOARD_DISMISS,
   EmptyState, IconButton, ListRow, makeStyles, Menu, Press, SearchField, SkeletonRows, Txt, useDialog, useTheme, useWide,
-  type ListPaneProps,
+  type ListPaneProps, useHardwareBack,
 } from '../ui';
 import { ChatRow } from './ChatRow';
 import { personalLink } from './links';
@@ -41,6 +42,7 @@ export function ChatList({ selectedChatId }: Partial<ListPaneProps>) {
   const { run } = useAction();
   const [filter, setFilter] = useState<ChatFilter>('all');
   const [query, setQuery] = useState('');
+  const focused = useIsFocused();
   const [pulling, setPulling] = useState(false);
   const [target, setTarget] = useState<Target | null>(null);
   const [muting, setMuting] = useState<Target | null>(null);
@@ -51,6 +53,9 @@ export function ChatList({ selectedChatId }: Partial<ListPaneProps>) {
     return () => clearInterval(timer);
   }, []);
   const offline = useSettled(!online, 2500); // a reconnection of a moment is not worth a banner
+
+  // Like leaving a search: only the next Back closes the app.
+  useHardwareBack(query !== '' && focused, () => setQuery(''));
 
   const text = query.trim();
   const rows = useMemo(
@@ -189,7 +194,7 @@ export function ChatList({ selectedChatId }: Partial<ListPaneProps>) {
         ListHeaderComponent={header}
         ListEmptyComponent={nothing ?? undefined}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
+        keyboardDismissMode={KEYBOARD_DISMISS}
         initialNumToRender={12}
         contentContainerStyle={{ paddingBottom: 24 }}
         refreshControl={Platform.OS === 'web' ? undefined : <RefreshControl refreshing={pulling} onRefresh={() => void refresh()} tintColor={colors.primary} colors={[colors.primary]} />}

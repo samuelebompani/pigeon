@@ -9,6 +9,7 @@ import { isV2Client } from './client-version';
 import { config } from './config';
 import { ApiError, forbidden, unauthorized } from './errors';
 import { clientIp, drainUnread } from './http';
+import { buildServerStatus, countRequests } from './monitor';
 import { markV2Session } from './realtime';
 import { registerAuthRoutes } from './routes-auth';
 import { registerChatRoutes } from './routes-chats';
@@ -20,6 +21,8 @@ import { registerPushRoutes } from './routes-push';
 import { registerSecretRoutes } from './routes-secret';
 
 export const api = new Hono<AppEnv>();
+
+api.use('*', countRequests);
 
 // --- CORS ---------------------------------------------------------------------
 
@@ -125,6 +128,12 @@ api.get('/api/health', (c) => c.json({ ok: true }));
 api.get('/api/admin/stats', async (c) => {
   if (!c.get('user').is_admin) throw forbidden('admin.required');
   return c.json(await buildAdminStats());
+});
+
+// The state of the machine; is_admin only.
+api.get('/api/admin/server', async (c) => {
+  if (!c.get('user').is_admin) throw forbidden('admin.required');
+  return c.json(await buildServerStatus());
 });
 
 registerAuthRoutes(api);

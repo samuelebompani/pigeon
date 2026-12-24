@@ -11,7 +11,7 @@ import { MUTE_FOREVER } from '../../../src/home/logic';
 import { ShareCard } from '../../../src/home/ShareCard';
 import { useAction } from '../../../src/home/useAction';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { openChat } from '../../../src/navigation';
+import { openChat, returnToChat, toChatList } from '../../../src/navigation';
 import { PhotoButton } from '../../../src/settings/PhotoButton';
 import {
   Badge, BottomInset, Button, ChatAvatar, EmptyState, Field, Header, KeyboardScrollView, ListRow, Menu, Screen, Section, Sheet,
@@ -37,7 +37,7 @@ export default function GroupScreen() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   useEffect(() => {
-    if (gone) router.replace('/home' as never);
+    if (gone) toChatList(router);
   }, [gone, router]);
   const memberIds = useMemo(() => info?.members.map((m) => m.user.id) ?? [], [info?.members]);
 
@@ -77,7 +77,14 @@ export default function GroupScreen() {
     const body = role !== 'owner' ? t('groups.leave.body')
       : next ? t('groups.leave.owner', { name: displayName(next.user) }) : t('groups.leave.last');
     if (!(await dialog.confirm({ title: t('groups.leave.title', { title: group.title }), body, confirmLabel: t('groups.leave'), danger: true, art: <PipPoster pose="sad" size={96} /> }))) return;
-    if (await run('leave', () => groups.leave(id), t('groups.left'))) router.replace('/home' as never);
+    if (await run('leave', () => groups.leave(id), t('groups.left'))) toChatList(router);
+  };
+  const closeEdit = async () => {
+    const changed = title.trim() !== group.title || description.trim() !== group.description;
+    if (changed && !(await dialog.confirm({
+      title: t('settings.unsaved.title'), body: t('groups.edit.unsaved'), confirmLabel: t('settings.unsaved.leave'), cancelLabel: t('settings.unsaved.stay'), danger: true,
+    }))) return;
+    setEditing(false);
   };
   const save = async () => {
     if (await run('save', () => groups.update(id, { title: title.trim(), description: description.trim() }), t('groups.saved'))) setEditing(false);
@@ -123,7 +130,7 @@ export default function GroupScreen() {
         </View>
 
         <Section>
-          <ListRow icon="chatbubbles-outline" title={t('groups.openChat')} chevron onPress={() => openChat(router, id)} />
+          <ListRow icon="chatbubbles-outline" title={t('groups.openChat')} chevron onPress={() => returnToChat(router, id)} />
           <ListRow icon="egg-outline" title={t('groups.openNest')} chevron onPress={() => router.navigate(`/nest/${id}` as never)} />
           <ListRow
             icon="notifications-off-outline" title={t('home.menu.mute')}
@@ -174,7 +181,7 @@ export default function GroupScreen() {
         ] : []}
       />
       <Sheet
-        visible={editing} onClose={() => setEditing(false)} title={t('groups.edit')}
+        visible={editing} onClose={() => void closeEdit()} title={t('groups.edit')}
         footer={<Button title={t('common.save')} fullWidth size="lg" disabled={!title.trim()} loading={busy === 'save'} onPress={() => void save()} />}
       >
         <Field label={t('groups.name')} value={title} onChangeText={setTitle} maxLength={GROUP_TITLE_MAX} counter />

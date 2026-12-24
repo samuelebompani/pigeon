@@ -141,6 +141,23 @@ try {
     await id(page, 'password').press('Enter');
     await seen(page, 'Username o password non corretti.');
   });
+  await check('login: the page scrolling to the password field does not close the keyboard', async () => {
+    // What a phone does: the keyboard takes half of the window and the browser scrolls to the field.
+    await id(page, 'password').click();
+    await page.setViewportSize({ width: PHONE.width, height: 380 });
+    const moved = await id(page, 'password').evaluate((el) => {
+      let box = el.parentElement;
+      while (box && !(box.scrollHeight > box.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+      box.scrollTop = 0;
+      box.scrollTop = 150;
+      return box.scrollTop;
+    });
+    await page.waitForTimeout(300);
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+    await page.setViewportSize(PHONE);
+    if (moved < 100) throw new Error('the page did not scroll');
+    return focused === 'password';
+  });
   await check('browsers see a real form with the right autocomplete', async () =>
     (await page.locator('form input[autocomplete="username"]').count()) > 0 && (await page.locator('form input[autocomplete="current-password"]').count()) > 0);
   await page.getByRole('link', { name: 'Registrati' }).click();
@@ -647,14 +664,17 @@ try {
       await button(page, 'Admin').click();
       await seen(page, 'Per periodo');
       await shots(page, 'admin');
-      for (const tab of ['Persone', 'Piccioni']) {
+      for (const tab of ['Server', 'Persone', 'Piccioni']) {
         await page.getByRole('radio', { name: tab }).locator('visible=true').click();
         await page.waitForTimeout(200);
         if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error(`${tab} is wider than the phone`);
         await shot(page, `admin-${tab.split(' ')[0].toLowerCase()}`);
       }
+      await page.getByRole('radio', { name: 'Server' }).locator('visible=true').click();
+      await seen(page, 'Accessi falliti');
+      await shots(page, 'admin-server');
       const text = await page.locator('body').innerText();
-      return !text.includes('pizza per tutti');
+      return !text.includes('pizza per tutti') && !text.includes(anna);
     });
     await check('new terms: a card asks, accepting brings the chats back', async () => {
       sql(`UPDATE users SET terms_version = 'old' WHERE username = '${anna}'`);

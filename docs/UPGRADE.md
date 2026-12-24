@@ -4,16 +4,16 @@ The database upgrades itself the first time the new server starts. Accounts, ses
 voice notes, reactions, saved messages and pigeons are kept.
 
 ## Putting this code in your repository
-Version 2 deletes many old files, so do not just copy it over the old code. In a clone of your repository:
+Version 2 is already on `master`; a newer zip replaces it. In a clean clone of your repository:
 ```bash
-git switch -c pigeon-2
+git switch master && git pull && git switch -c pigeon-2-update
 git rm -rq .                            # the old files stay in the history
 unzip /path/to/pigeon-2.zip             # the zip has no top folder
 npm ci && npm run typecheck && npm test
-git add -A && git commit -m "Pigeon 2"
+git add -A && git commit -m "Update Pigeon 2"
 ```
-Nothing reaches the server until this is on `master`. The old file `root@62.83.165.102`, a stray copy of
-`deploy/setup-vps.sh`, is not in the zip.
+Nothing reaches the server until this is on `master`. Changes made on GitHub after the zip was built are not in it: look at
+`git log` first (`AGENTS.md` says from which commit the zip was made).
 
 ## Before
 - **A push to `master` deploys to the server straight away.** Push only when you are ready to upgrade.

@@ -1,7 +1,7 @@
 // Chat screens in real browsers, against a real server. From apps/mobile:
 //   EXPO_PUBLIC_API_URL=http://localhost:4111 npx expo export --platform web --output-dir <web>
 //   (server on 4111, database `chatui`, CORS_ORIGINS=http://localhost:4121)
-//   node e2e/chat.mjs <web> [folder for pictures] [messages|actions|group|gestures|offline|long|looks|back|details ...]
+//   node e2e/chat.mjs <web> [folder for pictures] [messages|actions|group|gestures|offline|long|looks|back|paths|details ...]
 import path from 'node:path';
 import { adopt, api, check, createPair, launch, makeFiles, serveWeb, signIn, sql, summary, WEB } from './chat-helpers.mjs';
 
@@ -713,6 +713,143 @@ await part('back', async (enter) => {
     await page.evaluate(() => window.history.forward());
     await page.waitForTimeout(700);
     check(`${name}: Forward opens the chat again`, await inChat(), await at(ada));
+  }
+});
+
+// --- From page to page, as people do, and always the expected way back ---------------------------------------------------
+await part('paths', async (enter) => {
+  const pair = await createPair();
+  const { chatId } = pair;
+  await adopt(pair, null, 3);
+  const other = await createPair();
+  const second = (await api(pair.ada.token, 'POST', '/api/chats/request', { username: other.leo.username, content: 'Ciao di nuovo!' })).chatId;
+  await api(other.leo.token, 'POST', `/api/chats/${second}/accept`);
+  const group = (await api(pair.ada.token, 'POST', '/api/chats/group', { title: 'Gita', usernames: [pair.leo.username] })).chatId;
+  const start = async (width, height) => {
+    const ada = await enter(pair.ada, chatId, { width, height });
+    const { page } = ada;
+    const at = () => page.evaluate(() => window.location.pathname);
+    const pause = (ms = 500) => page.waitForTimeout(ms);
+    return {
+      ada, page, at, pause,
+      row: async (n) => { await page.locator(`${id(`chat-${n}`)}:visible`).first().click(); await pause(); },
+      back: async () => { await page.evaluate(() => window.history.back()); await pause(); },
+      arrow: async () => { await page.getByRole('button', { name: 'Indietro', exact: true }).locator('visible=true').last().click(); await pause(); },
+      lands: async (what, path) => { const now = await at(); check(what, now === path, now); },
+      ask: () => page.getByText('Uscire senza salvare?').locator('visible=true').count(),
+    };
+  };
+
+  // Computer: the list stays next to the page.
+  {
+    const { ada, page, at, pause, row, back, arrow, lands, ask } = await start(1280, 900);
+    await ada.go('/home');
+    await row(chatId);
+    await page.waitForSelector(INPUT);
+    await page.click(id('open-panel'));
+    await page.waitForSelector(id('panel'));
+    await pause();
+    await row(second);
+    await page.locator(`${INPUT}:visible`).last().fill('solo per la seconda');
+    await page.locator(`${INPUT}:visible`).last().press('Enter');
+    await pause(1200);
+    const where = sql(`SELECT chat_id FROM messages WHERE content = 'solo per la seconda' ORDER BY id DESC LIMIT 1`);
+    check('emoji panel open, another chat from the list: the message goes to that one', (await at()) === `/chat/${second}` && where === String(second), `${await at()} ${where}`);
+    for (const n of [chatId, group, second, chatId]) await row(n);
+    await back();
+    await lands('many chats, one Back: the list', '/home');
+
+    await row(chatId);
+    await page.click(id('chat-menu'));
+    await page.getByRole('menuitem', { name: 'Info contatto', exact: true }).click();
+    await pause();
+    await row(second);
+    await arrow();
+    await lands('info, another chat, X: the list', '/home');
+
+    await page.getByRole('tab', { name: 'Profilo' }).click();
+    await pause();
+    await page.getByText('Modifica profilo').locator('visible=true').first().click();
+    await page.waitForSelector(id('bio'));
+    await page.fill(id('bio'), 'non salvata');
+    await pause();
+    await row(chatId);
+    check('unsaved profile, a chat from the list: asks first', await ask() === 1 && (await at()) === '/settings/profile', await at());
+    await page.getByRole('button', { name: 'Resta', exact: true }).click();
+    await pause();
+    check('stay: nothing lost', await page.locator(`${id('bio')}:visible`).inputValue() === 'non salvata');
+    await row(chatId);
+    await page.getByRole('button', { name: 'Scarta', exact: true }).click();
+    await pause(900);
+    await lands('discard: the chat', `/chat/${chatId}`);
+    check('and no more questions', await ask() === 0);
+    await back();
+    check('then Back does not return to the form', !(await at()).startsWith('/settings') && await ask() === 0, await at());
+
+    await page.getByRole('tab', { name: 'Profilo' }).click();
+    await pause();
+    await page.getByText('Aspetto e lingua', { exact: true }).locator('visible=true').first().click();
+    await pause();
+    await page.getByRole('tab', { name: 'Chat' }).first().click();
+    await pause();
+    await lands('from a settings page to the chats', '/home');
+    await back();
+    check('Back does not walk through the settings again', !(await at()).startsWith('/settings'), await at());
+  }
+
+  // Phone.
+  {
+    const { ada, page, at, pause, row, back, arrow, lands } = await start(390, 844);
+    for (const [from, to] of [[`/chat/${chatId}/info`, `/chat/${chatId}`], [`/nest/${chatId}`, `/chat/${chatId}`], [`/games/${chatId}`, `/chat/${chatId}`], [`/postcard/${chatId}`, `/chat/${chatId}`],
+      [`/group/${group}`, `/chat/${group}`], ['/settings/appearance', '/profile'], ['/secret/new', '/secret'], [`/chat/${chatId}`, '/home']]) {
+      await ada.go(from);
+      await pause(700);
+      await arrow();
+      await lands(`opened by its address, ${from.replace(/\d+/, 'N')}: the arrow goes to where it belongs`, to);
+    }
+    await ada.go('/home');
+    await row(chatId);
+    await page.waitForSelector(INPUT);
+    await pause();
+    const inChat = async () => (await at()) === `/chat/${chatId}` && page.locator(`${INPUT}:visible`).count();
+    await ada.menuOn('Ciao Leo!');
+    await ada.choose('Rispondi');
+    await page.waitForSelector(id('replying'));
+    await pause();
+    await back();
+    check('Back cancels a reply first', await page.locator(id('replying')).count() === 0 && await inChat(), await at());
+    await ada.menuOn('Ciao Leo!');
+    await ada.choose('Modifica');
+    await page.waitForSelector(id('editing'));
+    await pause();
+    await back();
+    check('Back cancels an edit first', await page.locator(id('editing')).count() === 0 && await inChat(), await at());
+    await page.click(id('chat-menu'));
+    await page.getByRole('menuitem', { name: 'Cerca nella chat', exact: true }).click();
+    await page.waitForSelector(id('search-input'));
+    await pause();
+    await back();
+    check('Back closes the search first', await page.locator(id('search-input')).count() === 0 && await inChat(), await at());
+    await page.click(id('open-panel'));
+    await page.waitForSelector(id('panel'));
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Escape');
+    await pause();
+    check('Escape closes the emoji panel from anywhere', await page.locator(id('panel')).count() === 0 && await inChat());
+    await back();
+    await lands('and then Back goes to the list', '/home');
+
+    await row(group);
+    await page.click(id('chat-menu'));
+    await page.getByRole('menuitem', { name: 'Info gruppo', exact: true }).click();
+    await pause();
+    await api(pair.ada.token, 'DELETE', `/api/chats/${group}/members/${pair.ada.session.user.id}`);
+    await pause(1500);
+    await lands('a group that is gone: the list', '/home');
+    await ada.go('/questa/pagina/non-esiste');
+    check('a wrong address: our own page', await ada.sees('Qui non c’è niente'));
+    await arrow();
+    await lands('with a way out', '/home');
   }
 });
 
