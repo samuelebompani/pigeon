@@ -9,6 +9,8 @@ End-to-end encryption for opt-in 1:1 text chats. **Nobody independent has audite
 | `manager.ts` | `SecretChats`: network, retries, catch-up, and what the screens read |
 | `create.ts` | The real instance for this app. Screens import from here |
 | `platform.ts`, `adapters.ts`, `random*.ts` | What is needed from the device, and the thin real versions |
+| `utf8.ts` | Strict UTF-8 without TextEncoder and TextDecoder, which phones may not have |
+| `wipe.ts` | Finishes a logout that was cut short, at the next start |
 | `testing.ts`, `*.test.ts` | Tests |
 
 ## Using it
@@ -67,6 +69,7 @@ A = who requested, B = who accepted.
 - The keys of the other side are taken once. If the server later shows different ones, `keysChanged` is set, the verified
   mark goes, and sending stops. The way out is a new chat.
 - A letter that cannot be opened is counted in `unreadable` and acknowledged: it would fail every time.
+- Logging out removes every key first, then the records; a mark in the app's storage lets the next start finish it.
 - Closing, on either side, and logging out destroy keys and texts here. An offline close is sent to the server later.
 
 ## What it gives

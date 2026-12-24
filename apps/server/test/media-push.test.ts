@@ -214,8 +214,11 @@ test('a postcard in flight says nothing to anybody but its author', async () => 
   assert.equal((await call(a, 'GET', '/search/messages?q=Trieste')).body.results.length, 1);
 
   await db.exec("UPDATE postcards SET arrives_at = NOW() - INTERVAL '1 second' WHERE message_id = $1", [id]);
+  sent.length = 0;
   await runPostcardTick();
   assert.equal((await socket.waitFor((e) => e.type === 'postcard:landed')).message.content, 'ti aspetto a Trieste');
+  await settle();
+  assert.deepEqual(sent.map((s) => [s.userId, s.body]), [[b.id, '📮 Volo finito! C\'è una cartolina per te.']]);
   assert.equal((await call(b, 'GET', '/search/messages?q=Trieste')).body.results.length, 1);
 });
 

@@ -27,8 +27,10 @@ async function openIndexedDb(): Promise<LocalDb> {
       return database.transaction(STORE, mode, options).objectStore(STORE);
     }
   };
+  const get = async <T>(key: string) => ((await done((await store('readonly')).get(key))) as T | undefined) ?? null;
   return {
-    get: async <T>(key: string) => ((await done((await store('readonly')).get(key))) as T | undefined) ?? null,
+    get,
+    read: async <T>(key: string) => ({ read: true, value: await get<T>(key) }),
     set: async (key, value) => void (await done((await store('readwrite')).put(value, key))),
     save: async (key, value) => {
       // "strict" waits for the disk; the default may answer while the data is still in the system's memory.

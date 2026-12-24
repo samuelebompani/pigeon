@@ -31,11 +31,14 @@ function randomStage(): PigeonLifeStage {
   return 'elder';
 }
 
-function randomCandidate(takenNames: Set<string>) {
+function freshName(taken: Set<string>): string {
   let name = randomPigeonName();
-  for (let attempt = 0; attempt < 8 && takenNames.has(name); attempt += 1) {
-    name = randomPigeonName();
-  }
+  for (let attempt = 0; attempt < 8 && taken.has(name); attempt += 1) name = randomPigeonName();
+  return name;
+}
+
+function randomCandidate(takenNames: Set<string>) {
+  const name = freshName(takenNames);
   const accessories: string[] = [];
   for (const options of Object.values(PIGEON_ACCESSORY_ZONES)) {
     if (Math.random() < 0.16) accessories.push(pick(options));
@@ -99,10 +102,13 @@ export async function listDovecote(): Promise<DovecotePigeon[]> {
   return rows.map(dovecotePayload);
 }
 
-/** Puts a pigeon leaving a chat back into the shared dovecote, keeping its life history. */
+/** Puts a pigeon leaving a chat back into the shared dovecote. Its look and history follow it; the name people gave it stays private. */
 export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: PigeonRow): Promise<void> {
   // Keep the same registry entry so the pigeon's history follows it back to the pool.
   const registryId = await releaseRegistryPigeon(client, pigeon);
+  const { rows: taken } = await client.query<{ name: string }>('SELECT name FROM dovecote');
+  const name = freshName(new Set([...taken.map((row) => row.name), pigeon.name ?? '']));
+  await client.query('UPDATE pigeon_registry SET name = $2 WHERE id = $1', [registryId, name]);
   // Earned accessories stay with the chat that earned them: the next nest may be at level 1.
   const worn = (pigeon.accessories ?? '').split(',').filter(Boolean);
   const accessories = worn.filter((id) => lookLevel('accessories', id) === 1).join(',') || null;
@@ -110,7 +116,7 @@ export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: Pig
     `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage, origin, registry_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'returned', $8)`,
     [
-      pigeon.name ?? randomPigeonName(),
+      name,
       pigeon.personality ?? randomPigeonPersonality(),
       pigeon.color,
       pigeon.eyes,

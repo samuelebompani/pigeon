@@ -8,6 +8,7 @@ import { SecretChats } from './manager';
 import type { SecretPlatform, SecretTransport } from './platform';
 import { deriveChains, encryptLetter, fromBase64, generateKeyPair, MAX_JUMP, toBase64, work, type Sealed } from './protocol';
 import { Disk, FakeServer, Life, offline, platformOn, Refused, wire } from './testing';
+import { createWipe } from './wipe';
 
 const code = (expected: string) => (err: unknown) => err instanceof SecretError && err.code === expected;
 const texts = async (chats: SecretChats, id: number) => (await chats.openChat(id)).map((m) => `${m.mine ? '>' : '<'}${m.text}${m.mine ? `:${m.state}` : ''}`);
@@ -565,4 +566,95 @@ test('a new name after verifying is reported, until verified again', async () =>
   assert.deepEqual(seen(), [true, 'carla', 'carla', false]);
   await b.setVerified(chatId, false);
   assert.deepEqual(seen(), [false, undefined, 'carla', false]);
+});
+
+test('the other account is deleted: letters go when told, a waiting request at the next sync', async () => {
+  const { server, a, diskA, chatId } = await opened();
+  await a.openChat(chatId);
+  a.handleEvent({ type: 'chat:removed', chatId });
+  await a.sync();
+  assert.equal(a.getChat(chatId)!.status, 'open', 'the event alone destroys nothing');
+  server.chats.delete(chatId);
+  a.handleEvent({ type: 'chat:removed', chatId });
+  for (let i = 0; i < 50 && diskA.records.size > 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+  assert.deepEqual([a.getChat(chatId)!.status, a.getMessages(chatId).length, diskA.vault.size, diskA.records.size], ['closed', 0, 0, 0]);
+
+  const next = new FakeServer();
+  const disk = new Disk();
+  const c = new SecretChats(platformOn(disk), next.as(1), 1);
+  const { chatId: asked } = await c.request('bruno');
+  // An answer older than the request does not mention it.
+  const old = new SecretChats(platformOn(disk), { ...next.as(1), list: async () => ({ chats: [] }) }, 1);
+  await old.start();
+  assert.equal(old.getChat(asked)!.status, 'outgoing');
+  next.chats.delete(asked);
+  await c.sync();
+  assert.deepEqual([c.getChat(asked)!.status, disk.vault.size, disk.records.size], ['closed', 0, 0]);
+});
+
+test('a screen left before its letters are loaded leaves nothing in memory; a second screen keeps them', async () => {
+  const { a, b, chatId } = await opened();
+  await b.send(chatId, 'coo');
+  await b.flush(chatId);
+  await a.catchUp(chatId);
+  const opening = a.openChat(chatId);
+  a.leaveChat(chatId);
+  await opening;
+  assert.equal(a.getMessages(chatId).length, 0);
+  await a.openChat(chatId);
+  const second = a.openChat(chatId);
+  a.leaveChat(chatId);
+  await second;
+  assert.equal(a.getMessages(chatId).length, 1);
+  a.leaveChat(chatId);
+  assert.equal(a.getMessages(chatId).length, 0);
+});
+
+test('a logout killed at any step: no key outlives the first record, and the next start finishes it', async () => {
+  const server = new FakeServer();
+  server.names = new Map([[1, 'anna'], [2, 'bruno'], [3, 'carla']]);
+  const disk = new Disk();
+  const a = new SecretChats(platformOn(disk), server.as(1), 1);
+  for (const [id, name] of [[2, 'bruno'], [3, 'carla']] as const) {
+    const other = new SecretChats(platformOn(new Disk()), server.as(id), id);
+    const { chatId } = await other.request('anna');
+    await a.sync();
+    await a.accept(chatId);
+    await other.sync();
+    for (let i = 0; i < 3; i += 1) await other.send(chatId, `${name} ${i}`);
+    await other.flush(chatId);
+    await a.catchUp(chatId);
+  }
+  a.stop();
+  const before = disk.records.size;
+  assert.equal(disk.vault.size, 2);
+  const at = (d: Disk, marks: Map<string, string>, life: Life) => {
+    const platform = platformOn(d, { life });
+    const wipe = createWipe({
+      mark: {
+        get: async (name) => marks.get(name) ?? null,
+        set: async (name, value) => { life.step(); marks.set(name, value); },
+        remove: async (name) => { life.step(); marks.delete(name); },
+      },
+      vault: { clear: async () => { life.step(); d.vault.clear(); } }, records: platform.records, locks: platform.locks,
+    });
+    return { wipe, chats: new SecretChats(platform, server.as(1), 1) };
+  };
+  let finished = false;
+  for (let dieAt = 1; !finished; dieAt += 1) {
+    assert.ok(dieAt < 500);
+    const d = new Disk();
+    d.vault = new Map(disk.vault);
+    d.records = new Map(disk.records);
+    const marks = new Map<string, string>();
+    const dying = at(d, marks, new Life(dieAt));
+    finished = await dying.wipe.run(() => dying.chats.destroyAll()).then(() => true, () => false);
+    if (d.records.size < before) assert.equal(d.vault.size, 0, `step ${dieAt}: a key outlived a record`);
+    assert.equal(marks.size, finished ? 0 : 1, `step ${dieAt}: the mark`);
+    await at(d, marks, new Life()).wipe.finish();
+    assert.deepEqual([d.vault.size, d.records.size, marks.size], [0, 0, 0], `step ${dieAt}`);
+  }
+  // Without a mark nothing is touched: the letters of somebody signed in are safe.
+  await at(disk, new Map(), new Life()).wipe.finish();
+  assert.deepEqual([disk.vault.size, disk.records.size], [2, before]);
 });

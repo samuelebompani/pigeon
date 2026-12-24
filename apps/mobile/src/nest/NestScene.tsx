@@ -55,6 +55,17 @@ const TINT: Partial<Record<DayPart, string>> = { dawn: 'rgba(255, 170, 190, 0.16
 
 const noSelect = (Platform.OS === 'web' ? { userSelect: 'none', touchAction: 'none', cursor: 'grab' } : {}) as ViewStyle;
 
+/** Browsers: Enter and Space do what a tap does, once however long the key is held. */
+const onKeys = (run: () => void) => (Platform.OS === 'web' ? {
+  tabIndex: 0 as const,
+  onKeyDown: (event: { nativeEvent: { key: string; repeat?: boolean }; preventDefault: () => void }) => {
+    const { key, repeat } = event.nativeEvent;
+    if (key !== 'Enter' && key !== ' ') return;
+    event.preventDefault();
+    if (!repeat) run();
+  },
+} : null);
+
 export function useDayPart(): DayPart {
   const [part, setPart] = useState(() => dayPart(new Date().getHours()));
   useEffect(() => {
@@ -299,6 +310,13 @@ export function NestScene({
   }, [headX, size, plate.x, plate.y, height, onFeed, food, foodScale, reduced, perform, hop, swallow]);
   const serveRef = useRef(serve);
   serveRef.current = serve;
+  const lastKey = useRef(0);
+  const serveByKey = () => {
+    // The bite in the air lands first.
+    if (Date.now() - lastKey.current < 620) return;
+    lastKey.current = Date.now();
+    serve({ x: 0, y: 0 });
+  };
 
   const feeding = useMemo(() => {
     let flying = false;
@@ -395,6 +413,7 @@ export function NestScene({
         {quiet ? null : (
           <View
             {...petting.panHandlers}
+            {...onKeys(() => { purr(); onPet(); })}
             accessible
             accessibilityRole="button"
             accessibilityLabel={t('nest.sceneLabel', { name })}
@@ -416,6 +435,7 @@ export function NestScene({
           <View pointerEvents="none" style={[styles.plate, { backgroundColor: colors.surface, borderColor: scheme === 'dark' ? colors.borderStrong : '#FFFFFF' }]} />
           <Animated.View
             {...feeding.panHandlers}
+            {...onKeys(serveByKey)}
             accessible
             accessibilityRole="button"
             accessibilityLabel={t('nest.feedLabel', { name, food: tx(`pip.food.${style.food}`) })}

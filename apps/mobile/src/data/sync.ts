@@ -3,7 +3,8 @@ import type {
   ChatStateV2, HomePayloadV2, MessageV2, NestPayload, PigeonState, UserV2,
 } from '@pigeon/shared';
 import { ApiRequestError, type Api } from './http';
-import type { LocalDb } from './local-db';
+import { fullChat, fullHome } from './compat';
+import { volatileDb, type LocalDb } from './local-db';
 import type { Draft, OutboxAttachment, OutboxEntry, OutgoingMessage } from './model';
 import { Outbox, type AttachmentFiles } from './outbox';
 import type { Realtime, RealtimeEvent } from './realtime-client';
@@ -28,7 +29,11 @@ export type SyncDeps = {
   /** A message waits to be sent but could not be written to disk. */
   onUnsaved?: () => void;
   buildForm: (file: OutboxAttachment) => Promise<FormData>;
+  /** Mark left while a wipe is under way. It survives a restart, so a wipe cut short is finished later. */
+  wipe?: { begin(): Promise<void>; pending(): Promise<boolean>; done(): Promise<void> };
   saveDelayMs?: number;
+  /** Pause before asking the disk again whose data it holds. */
+  ownerRetryMs?: number;
 };
 
 type Page = { messages: MessageV2[]; hasMore: boolean };
@@ -47,7 +52,7 @@ export class Sync {
   private stale = new Set<number>();
   private homeLoad: Promise<void> | null = null;
   private homeAgain = false;
-  private saves = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>();
+  private saves = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void>; value: () => unknown }>();
   private readSent = new Map<number, number>();
   private deliveredSent = new Map<number, number>();
   private deliveredTimers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -58,6 +63,13 @@ export class Sync {
 
   /** The last stop(), so a quick logout and login cannot wipe the new session's data. */
   private stopping: Promise<void> = Promise.resolve();
+
+  /** The disk, or only memory when nobody can tell whose data the disk holds. */
+  private db: LocalDb = volatileDb();
+  /** Until start() knows whose data the disk holds, nobody reads it and nobody writes. */
+  private opening: Promise<void> = Promise.resolve();
+  /** Sent before the outbox was ready. */
+  private early: Array<[chatId: number, message: OutgoingMessage]> = [];
 
   constructor(private deps: SyncDeps) {}
 
@@ -71,23 +83,27 @@ export class Sync {
     if (this.store.me?.id === user.id) this.store.me = user;
   }
 
-  /** Shows the cached data of this user, then refreshes it. */
-  async start(user: UserV2): Promise<void> {
+  /**
+   * Shows the cached data of this user, then refreshes it. False when the disk could not say whose data it holds:
+   * the session then lives in memory, shows nothing from the disk and leaves it as it is.
+   */
+  async start(user: UserV2): Promise<boolean> {
     const mine = ++this.session;
-    const { db, store } = this.deps;
+    const { store } = this.deps;
     store.me = user;
-    await this.stopping;
-    if (mine !== this.session) return;
-    const owner = await db.get<number>('owner');
-    if (mine !== this.session) return;
-    if (owner !== user.id) {
-      await this.wipeDisk();
-      if (mine !== this.session) return;
-      await db.set('owner', user.id);
-      if (mine !== this.session) return;
-    }
+    this.db = volatileDb();
+    const claim = this.stopping.then(() => mine === this.session && this.claimDisk(user.id, mine)).catch(() => false);
+    this.opening = claim.then((claimed) => {
+      if (claimed && mine === this.session) this.db = this.deps.db;
+    });
+    const claimed = await claim;
+    await this.opening;
+    if (mine !== this.session) return false;
+    const { db } = this;
+    const files = claimed ? this.deps.files
+      : { ...this.deps.files, keep: () => Promise.reject(new Error('Nothing can be saved now')) };
     this.outbox = new Outbox({
-      db, files: this.deps.files,
+      db, files,
       upload: (entry, file, signal) => this.upload(entry, file, signal),
       post: (entry) => this.post(entry),
       onChange: (chatId, entries) => store.setPending(chatId, entries),
@@ -99,6 +115,7 @@ export class Sync {
         this.saveHome();
       },
     });
+    for (const [chatId, message] of this.early.splice(0)) this.outbox.enqueue(chatId, message);
     this.sweeper = setInterval(() => {
       store.sweepExpired();
       store.sweepTyping();
@@ -106,19 +123,48 @@ export class Sync {
     const [home, drafts] = await Promise.all([
       db.get<HomePayloadV2>('home'), db.entries<Draft>('draft:'),
     ]);
-    if (mine !== this.session) return;
+    if (mine !== this.session) return false;
     for (const [key, draft] of drafts) {
       const chatId = Number(key.slice(6));
       if (!store.getDraft(chatId).text) store.setDraft(chatId, draft);
     }
-    if (home && !store.getHome().loaded) store.applyHome(home, false);
+    if (home && !store.getHome().loaded) store.applyHome(fullHome(home), false);
     this.outbox.kick();
     void this.loadHome();
+    return claimed;
   }
 
-  /** Ends the session. With `wipe` nothing readable stays on the device. */
+  /** Makes the disk this user's. Wipes it only for a chosen logout or another owner, never because a read failed. */
+  private async claimDisk(userId: number, mine: number): Promise<boolean> {
+    const { db } = this.deps;
+    let owner = await db.read<number>('owner');
+    for (let i = 0; i < 2 && !owner.read; i++) {
+      await new Promise((resolve) => setTimeout(resolve, this.deps.ownerRetryMs ?? 300));
+      if (mine !== this.session) return false;
+      owner = await db.read<number>('owner');
+    }
+    if (!owner.read || mine !== this.session) return false;
+    if ((owner.value !== null && owner.value !== userId) || (await this.deps.wipe?.pending())) {
+      if (!(await this.wipeDisk()) || mine !== this.session) return false;
+    } else if (owner.value === userId) {
+      return true;
+    } else if ((await db.entries('')).length > 0) {
+      await db.clear(); // written late by a session that was already over
+    }
+    return mine === this.session && db.save('owner', userId);
+  }
+
+  /**
+   * Ends the session and forgets everything in memory. With `wipe` (a chosen logout) nothing readable stays on the
+   * device; without it the disk keeps the data for the same account, and start() wipes it for any other.
+   */
   stop(wipe: boolean): Promise<void> {
+    // The last words of a draft. The values are read now, before the store forgets them.
+    const mine = this.store.me?.id;
+    const last = wipe || this.db !== this.deps.db ? [] : [...this.saves].map(([key, { value }]) => [key, value()] as const);
     this.session += 1;
+    this.early = [];
+    this.db = volatileDb();
     this.outbox?.stop();
     this.outbox = null;
     if (this.sweeper) clearInterval(this.sweeper);
@@ -133,15 +179,35 @@ export class Sync {
     this.recent = [];
     this.stale.clear();
     this.store.reset();
-    if (wipe) this.stopping = this.stopping.then(() => this.wipeDisk());
+    this.stopping = this.stopping.then(async () => {
+      if (wipe) await this.wipeDisk();
+      // Another tab may have logged out and emptied the disk: then nothing goes back.
+      else if (last.length > 0 && (await this.deps.db.read<number>('owner')).value === mine) {
+        for (const [key, value] of last) await this.deps.db.set(key, value);
+      }
+    }).catch(() => undefined);
     return this.stopping;
   }
 
-  private async wipeDisk(): Promise<void> {
+  /** Signed out at start: finishes a wipe that closing the app has interrupted. */
+  finishWipe(): Promise<void> {
+    this.stopping = this.stopping.then(async () => {
+      if (await this.deps.wipe?.pending()) await this.wipeDisk();
+    }).catch(() => undefined);
+    return this.stopping;
+  }
+
+  /** True when the disk is really empty. */
+  private async wipeDisk(): Promise<boolean> {
+    await this.deps.wipe?.begin();
     await this.deps.beforeWipe?.().catch(() => undefined);
     await this.deps.vault.clear().catch(() => undefined);
     await this.deps.files.clear().catch(() => undefined);
     await this.deps.db.clear();
+    const owner = await this.deps.db.read('owner');
+    if (!owner.read || owner.value !== null) return false;
+    await this.deps.wipe?.done();
+    return true;
   }
 
   private alive(session: number): boolean {
@@ -154,10 +220,12 @@ export class Sync {
     if (old) clearTimeout(old.timer);
     const session = this.session;
     const run = async () => {
-      this.saves.delete(key);
-      if (this.alive(session)) await this.deps.db.set(key, value());
+      await this.opening;
+      if (!this.alive(session)) return;
+      if (this.saves.get(key)?.run === run) this.saves.delete(key);
+      await this.db.set(key, value());
     };
-    this.saves.set(key, { run, timer: setTimeout(() => void run(), this.deps.saveDelayMs ?? 600) });
+    this.saves.set(key, { run, value, timer: setTimeout(() => void run(), this.deps.saveDelayMs ?? 600) });
   }
 
   /** Writes what is waiting. Call it when the app goes to the background. */
@@ -190,9 +258,9 @@ export class Sync {
     let pending = this.hydrating.get(chatId);
     if (!pending) {
       const session = this.session;
-      pending = this.deps.db.get<ChatStateV2>(`chat:${chatId}`).then((cached) => {
+      pending = this.opening.then(() => this.db.get<ChatStateV2>(`chat:${chatId}`)).then((cached) => {
         if (cached && this.alive(session) && !this.store.hasChat(chatId)) {
-          this.store.applyChat(cached, 'cache');
+          this.store.applyChat(fullChat(cached), 'cache');
           this.stale.add(chatId);
         }
       }).finally(() => {
@@ -245,7 +313,7 @@ export class Sync {
       if (this.open.has(chatId)) continue;
       const newest = this.store.hasChat(chatId)
         ? this.store.getServerMessages(chatId).at(-1)?.id
-        : (await this.deps.db.get<ChatStateV2>(`chat:${chatId}`))?.messages.at(-1)?.id;
+        : (await this.db.get<ChatStateV2>(`chat:${chatId}`))?.messages.at(-1)?.id;
       if (!this.alive(session)) return;
       if (lastMessage && newest !== lastMessage.id) await this.loadChat(chatId);
     }
@@ -380,13 +448,14 @@ export class Sync {
     for (const entry of this.outbox?.list(chatId) ?? []) void this.outbox?.discard(entry.clientId);
     this.store.dropChat(chatId);
     this.store.removeConversation(chatId);
-    for (const key of ['chat', 'nest', 'draft']) void this.deps.db.remove(`${key}:${chatId}`);
+    for (const key of ['chat', 'nest', 'draft']) void this.db.remove(`${key}:${chatId}`);
     this.saveHome();
   }
 
   // --- Sending -----------------------------------------------------------------------------
   send(chatId: number, message: OutgoingMessage): string | null {
     this.stopTyping(chatId);
+    if (!this.outbox && this.store.me) this.early.push([chatId, message]);
     return this.outbox?.enqueue(chatId, message) ?? null;
   }
 
@@ -404,6 +473,11 @@ export class Sync {
 
   private async post(entry: OutboxEntry): Promise<MessageV2> {
     const file = entry.attachment;
+    // A version 1 server ignores what it does not know: a postcard would arrive at once as a plain message.
+    if (entry.postcard || entry.poll) {
+      await this.deps.api.request('/api/me');
+      if (this.deps.api.isOldServer()) throw new ApiRequestError('common.unsupported', 'Not known to this server', 404);
+    }
     const { message } = await this.deps.api.request<{ message: MessageV2 }>(`/api/chats/${entry.chatId}/messages`, {
       method: 'POST',
       body: {
@@ -475,7 +549,8 @@ export class Sync {
   async loadNest(chatId: number): Promise<void> {
     const session = this.session;
     if (!this.store.getNest(chatId)) {
-      const cached = await this.deps.db.get<NestPayload>(`nest:${chatId}`);
+      await this.opening;
+      const cached = await this.db.get<NestPayload>(`nest:${chatId}`);
       if (cached && this.alive(session) && !this.store.getNest(chatId)) this.store.setNest(chatId, cached);
     }
     const nest = await this.deps.api.request<NestPayload>(`/api/chats/${chatId}/nest`);
@@ -514,7 +589,7 @@ export class Sync {
         store.setOnline(true);
         this.readSent.clear();
         void this.loadHome();
-        for (const chatId of this.open.keys()) void this.loadChat(chatId);
+        for (const chatId of this.open.keys()) void this.reloadChat(chatId);
         this.outbox?.kick();
         return;
       case 'ws:disconnected':
@@ -594,9 +669,11 @@ export class Sync {
     }
   }
 
-  /** A reload asked for by an event must see that event, so it cannot reuse one already in flight. */
+  /** A reload asked for by an event, or by a new connection, must see what came before it, so it cannot reuse one already in flight. */
   private async reloadChat(chatId: number): Promise<void> {
+    const session = this.session;
     await this.loads.get(chatId);
+    if (!this.alive(session)) return;
     await this.loadChat(chatId);
   }
 

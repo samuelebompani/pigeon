@@ -9,6 +9,7 @@ import {
   safetyNumber, sealRecord, strongRandom, toBase64, type Letter, type ReceiveChain, type Role, type Sealed,
   type SendChain,
 } from './protocol';
+import { decodeUtf8, encodeUtf8 } from './utf8';
 
 export type SecretMessage = {
   /** Position in this device's list, not shared with the other side. */
@@ -409,7 +410,7 @@ export class SecretSessions {
     if (state.phase !== 'open' || !state.send) throw new SecretError('secret.not_accepted');
     if (!rawText.trim()) throw new SecretError('secret.empty');
     if ([...rawText].length > MAX_TEXT_CHARS) throw new SecretError('secret.too_long');
-    const text = new TextDecoder().decode(new TextEncoder().encode(rawText)); // exactly what they will read
+    const text = decodeUtf8(encodeUtf8(rawText)); // exactly what they will read
     const sentAt = this.platform.now();
     const chain = { key: fromBase64(state.send.key), next: state.send.next };
     const out = encryptLetter(chain, { chatId, senderId: this.myId }, { text, sentAt }, this.platform.random);
@@ -522,7 +523,10 @@ export class SecretSessions {
     return this.lock(chatId, () => this.erase(chatId));
   }
 
-  /** Logout. Tries everything before reporting a failure, and refuses all work from now on. */
+  /**
+   * Logout. Every key goes before the first record: the app may be closed at any moment, and records take long.
+   * Tries everything before reporting a failure, and refuses all work from now on.
+   */
   async destroyAll(): Promise<void> {
     this.dead = true;
     let failure: unknown = null;
@@ -533,12 +537,14 @@ export class SecretSessions {
         failure ??= err;
       }
     };
-    for (const chatId of await this.chatIds().catch((err) => ((failure = err), []))) {
-      await attempt(() => this.platform.locks.run(`pigeon-${this.prefix}${chatId}`, () => this.erase(chatId)));
-    }
+    const ids = await this.chatIds().catch((err) => ((failure = err), []));
+    const each = (work: (chatId: number) => Promise<void>) => Promise.all(ids.map((chatId) =>
+      attempt(() => this.platform.locks.run(`pigeon-${this.prefix}${chatId}`, () => work(chatId)))));
+    await each((chatId) => this.disk(() => this.platform.vault.remove(this.vaultName(chatId))));
     await attempt(() => this.draftLock(async () => {
       for (const { id } of await this.drafts()) await this.removeDraft(id);
     }));
+    await each((chatId) => this.erase(chatId));
     await attempt(async () => {
       for (const [name] of await this.disk(() => this.platform.records.entries(this.prefix))) {
         await this.disk(() => this.platform.records.remove(name));

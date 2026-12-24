@@ -9,6 +9,8 @@ import { storage } from './storage';
 const PUSH_TOKEN_KEY = 'pigeon.pushToken';
 // Whether we already asked for permission, so nobody is nagged on every launch.
 const PUSH_PROMPTED_KEY = 'pigeon.pushPrompted';
+// Set while this phone's token still has to be destroyed after a logout.
+const PUSH_REVOKE_KEY = 'pigeon.pushRevoke';
 const ANDROID_CHANNEL_ID = 'default';
 const isNative = Platform.OS !== 'web';
 
@@ -57,6 +59,8 @@ let lastRegistered: string | null = null;
 async function register(deviceToken?: string): Promise<string | null> {
   if (registering) return registering;
   registering = (async () => {
+    // A token still being destroyed must not be given to the next account.
+    await finishUnregisterPush();
     const Notifications = getNotifications();
     const id = projectId();
     if (!Notifications || !getDevice()?.isDevice || !id || !getApiSession()) return null;
@@ -92,6 +96,28 @@ function watchToken(): void {
   });
 }
 
+const soon = (work: Promise<void>) => Promise.race([work, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
+
+let revoking: Promise<void> | null = null;
+/**
+ * Destroys the phone's own token after a logout. The server may never have heard of the logout (no network), and
+ * would go on sending previews of the old account's messages. Tried again until it works.
+ */
+export function finishUnregisterPush(): Promise<void> {
+  if (!isNative) return Promise.resolve();
+  revoking ??= (async () => {
+    if ((await storage.get(PUSH_REVOKE_KEY)) !== '1') return;
+    const Notifications = getNotifications();
+    if (!Notifications) return;
+    await Notifications.unregisterForNotificationsAsync();
+    lastDeviceToken = null;
+    await storage.remove(PUSH_REVOKE_KEY);
+  })().catch(() => undefined).finally(() => {
+    revoking = null;
+  });
+  return revoking;
+}
+
 /** Unbinds this device from the current user (call before logging out or deleting the account). */
 export async function unregisterPush(): Promise<void> {
   if (!isNative) {
@@ -102,6 +128,11 @@ export async function unregisterPush(): Promise<void> {
   lastRegistered = null;
   await storage.remove(PUSH_TOKEN_KEY);
   if (!token) return;
+  await storage.set(PUSH_REVOKE_KEY, '1');
+  await Promise.all([forgetOnServer(token), soon(finishUnregisterPush())]);
+}
+
+async function forgetOnServer(token: string): Promise<void> {
   try {
     await api('/api/push/token', { method: 'DELETE', body: { token }, timeoutMs: 5000 });
   } catch {

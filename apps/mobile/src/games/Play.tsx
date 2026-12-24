@@ -1,6 +1,6 @@
 // The frame around a game: tutorial, countdown, pause, results.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, BackHandler, Platform, StyleSheet, View } from 'react-native';
+import { Animated, Platform, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   GAME_LINES, pickLine, pigeonVoiceLine, type GameId, type LeaderboardEntry, type PigeonLifeStage, type PigeonPersonality, type PigeonStyle,
@@ -10,7 +10,7 @@ import { displayName } from '../data';
 import { useI18n } from '../i18n';
 import { useAppVisible } from '../lifecycle';
 import { fonts, makeStyles } from '../theme';
-import { Button, haptic, Press, Txt, useBackCloses } from '../ui';
+import { Button, haptic, onHardwareBack, Press, Txt, useBackCloses } from '../ui';
 import { NATIVE_DRIVER, useReducedMotion } from '../ui/hooks';
 import { FallingArt, Feather } from './art';
 import { Board } from './Board';
@@ -94,11 +94,7 @@ export function Play({
   useBackCloses(true, leave);
   useEffect(() => {
     if (Platform.OS === 'web') return undefined;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      leave();
-      return true;
-    });
-    return () => back.remove();
+    return onHardwareBack(leave);
   }, [leave]);
   useKeys(true, (key, down) => {
     if (!down) return false;

@@ -32,9 +32,12 @@ export function formatDay(iso: string, locale: Locale): string {
   const diffDays = Math.round((today - day) / 86400_000);
   if (diffDays === 0) return locale === 'it' ? 'Oggi' : 'Today';
   if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
-  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return shortDate(d, locale);
+}
+
+function shortDate(d: Date, locale: Locale): string {
   const base = `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
-  return sameYear ? base : `${base} ${d.getFullYear()}`;
+  return d.getFullYear() === new Date().getFullYear() ? base : `${base} ${d.getFullYear()}`;
 }
 
 /** Compact timestamp for lists: time today, "Yesterday", otherwise short date. */
@@ -43,7 +46,7 @@ export function formatListTime(iso: string, locale: Locale): string {
   const diffDays = Math.round((startOfDay(new Date()) - startOfDay(d)) / 86400_000);
   if (diffDays <= 0) return formatTime(iso);
   if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
-  return `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
+  return shortDate(d, locale);
 }
 
 /** "0:07" / "1:23" for voice note durations. */
@@ -54,12 +57,12 @@ export function formatDuration(ms: number): string {
   return `${minutes}:${pad(seconds)}`;
 }
 
-/** Presence label: "adesso", the time, or a short date for older activity. */
+/** Goes in the middle of a sentence ("last seen :when"): "adesso", "alle 14:05", "ieri" or a short date. */
 export function formatLastSeen(iso: string, locale: Locale): string {
   const d = new Date(iso);
   if (Date.now() - d.getTime() < 60_000) return locale === 'it' ? 'adesso' : 'now';
   const diffDays = Math.round((startOfDay(new Date()) - startOfDay(d)) / 86400_000);
-  if (diffDays <= 0) return formatTime(iso);
-  if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
-  return `${d.getDate()} ${MONTHS[locale][d.getMonth()]}`;
+  if (diffDays <= 0) return `${locale === 'it' ? 'alle' : 'at'} ${formatTime(iso)}`;
+  if (diffDays === 1) return locale === 'it' ? 'ieri' : 'yesterday';
+  return shortDate(d, locale);
 }

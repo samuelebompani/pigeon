@@ -2,6 +2,7 @@
 // TEST_DATABASE_URL=postgres://... npx tsx --test test/messaging.test.ts
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { romeDay, XP_REWARDS } from '@pigeon/shared';
 import { boot, fails, PNG, settle } from './harness';
 
 const t = await boot('messaging_test');
@@ -358,12 +359,12 @@ test('signing out devices and deleting the account close their sockets', { timeo
   await onPhone.closed;
 });
 
-test('refresh: a lost answer can be asked again for a minute, on the same session', async () => {
+test('refresh: a lost answer can be asked again until a minute after the new tokens are used, on the same session', async () => {
   const who = await person('r');
   const login = async () => (await call(null, 'POST', '/auth/login', { identifier: who.name, username: who.name, password: 'piccione-123' })).body.refreshToken as string;
   const refresh = (refreshToken: string) => call(null, 'POST', '/auth/refresh', { refreshToken });
   const sessions = async () => (await db.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM refresh_tokens WHERE user_id = $1', [who.id]))[0].n;
-  const age = (seconds: number) => db.exec('UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(secs => $1) WHERE user_id = $2', [seconds, who.id]);
+  const age = (seconds: number) => db.exec('UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(secs => $1), last_used_at = last_used_at - make_interval(secs => $1) WHERE user_id = $2', [seconds, who.id]);
   const t0 = await login();
   const before = await sessions();
 
@@ -374,7 +375,7 @@ test('refresh: a lost answer can be asked again for a minute, on the same sessio
   assert.equal(retry.body.refreshToken, t1);
   assert.equal((await call({ ...who, token: retry.body.accessToken }, 'GET', '/home')).status, 200);
   // Retrying does not extend the window.
-  await age(21);
+  await age(61);
   fails(await refresh(t0), 401, 'auth.session_expired');
   // A replay after the window does not hurt the real owner.
   const t2 = (await refresh(t1)).body.refreshToken;
@@ -396,6 +397,37 @@ test('refresh: a lost answer can be asked again for a minute, on the same sessio
   for (const token of [t3, t4]) fails(await refresh(token), 401, 'auth.session_expired');
   const other = await login();
   await refresh(other);
+  const latest = (await refresh(other)).body.refreshToken;
   await call(who, 'POST', '/me/sessions/revoke-others');
-  fails(await refresh(other), 401, 'auth.session_expired');
+  // Ended on purpose: both tokens the device may hold say so, and it deletes its messages.
+  for (const token of [other, latest]) fails(await refresh(token), 401, 'auth.session_revoked');
+  // One that ran out does not.
+  const old = await login();
+  await db.exec("UPDATE refresh_tokens SET expires_at = NOW() - INTERVAL '1 day' WHERE user_id = $1", [who.id]);
+  fails(await refresh(old), 401, 'auth.session_expired');
 });
+
+for (const online of [false, true]) {
+  test(`the postcard errand is completed by sending one, sender ${online ? 'online' : 'offline'}`, async () => {
+    const [ada, bo] = [await person('ada'), await person('bo')];
+    const chatId = await befriend(ada, bo);
+    await call(ada, 'POST', `/chats/${chatId}/pigeon`, { action: 'request' });
+    assert.equal((await call(bo, 'POST', `/chats/${chatId}/pigeon`, { action: 'accept' })).status, 200);
+    await db.exec(
+      `INSERT INTO pigeon_errands (chat_id, day, kind, target) VALUES ($1, $2, 'send_postcard', 1)
+       ON CONFLICT (chat_id, day) DO UPDATE SET kind = 'send_postcard', target = 1, progress = 0, completed_at = NULL`,
+      [chatId, romeDay()],
+    );
+    const socket = online ? await connect(ada) : null;
+    await say(ada, chatId, 'saluti', { postcard: { design: 'sea', flightSeconds: 600 } });
+    if (socket) {
+      const { progress } = await socket.waitFor((e) => e.type === 'pigeon:progress');
+      assert.equal(progress.errand.completed, true);
+      assert.ok(progress.awayUntil, 'the nest is empty at once');
+    }
+    await settle();
+    const { progress } = (await call(ada, 'GET', `/chats/${chatId}/nest`)).body;
+    assert.deepEqual(progress.errand, { kind: 'send_postcard', target: 1, progress: 1, completed: true });
+    assert.equal(progress.xp, XP_REWARDS.errand);
+  });
+}

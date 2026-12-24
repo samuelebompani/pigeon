@@ -6,7 +6,7 @@ import { getChatRow, type ChatRow, type MemberRow } from './chat-service';
 import { one, query, tx } from './db';
 import { badRequest, conflict, forbidden, notFound } from './errors';
 import { emitMessageNew, emitToChat } from './events';
-import { insertSystemMessage, runInBackground } from './message-service';
+import { insertSystemMessage, peopleIn, runInBackground } from './message-service';
 import { notifyUsers } from './push';
 import { sendToUser } from './realtime';
 
@@ -100,7 +100,7 @@ export async function addMembers(actor: UserRow, chat: ChatRow, usernames: strin
       kind: 'member_added',
       actorId: actor.id,
       actorName: displayNameOf(actor),
-      targetName: newcomers.map(displayNameOf).join(', '),
+      ...peopleIn(newcomers),
     });
     await insertMembers(client, chat.id, newcomers.map((contact) => contact.id), 'member', id);
     return { added: newcomers, messageId: id };
@@ -152,7 +152,7 @@ export async function removeMember(actor: UserRow, chat: ChatRow, targetId: numb
     }
     return insertSystemMessage(client, chat.id, leaving
       ? { kind: 'left', actorId: actor.id, actorName: displayNameOf(actor) }
-      : { kind: 'member_removed', actorId: actor.id, actorName: displayNameOf(actor), targetName: displayNameOf(user) });
+      : { kind: 'member_removed', actorId: actor.id, actorName: displayNameOf(actor), ...peopleIn([user]) });
   });
   sendToUser(targetId, { type: 'chat:removed', chatId: chat.id }, { v2Only: true });
   await announceMembers(chat, messageId);
@@ -204,8 +204,7 @@ export async function joinByInvite(user: UserRow, code: string): Promise<number>
     if (rowCount !== 1) throw notFound('group.invite_invalid');
     if (members.some((member) => member.user_id === user.id)) return null;
     if (members.length >= GROUP_MAX_MEMBERS) throw conflict('group.full');
-    const name = displayNameOf(user);
-    const id = await insertSystemMessage(client, chatId, { kind: 'member_joined', actorId: user.id, actorName: name, targetName: name });
+    const id = await insertSystemMessage(client, chatId, { kind: 'member_joined', actorId: user.id, actorName: displayNameOf(user), ...peopleIn([user]) });
     // Everybody left at some point: whoever comes back through the link takes over.
     await insertMembers(client, chatId, [user.id], members.length === 0 ? 'owner' : 'member', id);
     return id;

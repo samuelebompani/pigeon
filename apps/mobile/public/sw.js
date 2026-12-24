@@ -4,20 +4,57 @@
 const BUILD = '__BUILD__';
 const CACHE = `pigeon-shell-${BUILD}`;
 const SHELL = '/index.html';
-const PRECACHE = [SHELL, '/manifest.json', '/icons/icon-192.png'];
+const EXTRAS = ['/manifest.json', '/icons/icon-192.png'];
 // Every screen's code, filled in by the same script: a screen never opened before must open offline too.
 const CODE = ['__CODE__'];
 
+/** How often a file may be answered with an error before an update goes on without it. */
+const MAX_REFUSALS = 3;
+const REFUSALS = '/__refusals';
+
+const isHtml = (response) => (response.headers.get('content-type') || '').includes('text/html');
+
+/** The page of exactly this build. During a deploy the server may still give the old one, or already a newer one. */
+async function fetchShell() {
+  // "reload" skips the browser's HTTP cache, which may still hold the previous deploy.
+  const response = await fetch(new Request(SHELL, { cache: 'reload' }));
+  if (!response.ok || !isHtml(response)) throw new Error('No page');
+  const html = await response.clone().text();
+  const scripts = [...html.matchAll(/<script[^>]+src="(\/_expo\/static\/[^"]+)"/g)].map((match) => match[1]);
+  if (scripts.some((url) => !CODE.includes(url))) throw new Error('Page of another build');
+  return { response, scripts };
+}
+
+/** Puts one code file in the cache. Returns false when the server answered, but not with the file. */
+async function keepCode(cache, url) {
+  // Files that did not change since the last deploy, or that a failed attempt already brought, are not downloaded.
+  const known = await caches.match(url);
+  const response = known || await fetch(url);
+  // A missing file is answered with index.html.
+  if (!response.ok || isHtml(response)) return false;
+  await cache.put(url, response);
+  return true;
+}
+
+// The old worker and its complete cache stay in charge until everything is here. A failed attempt keeps what it has
+// downloaded, and the browser tries again at the next visit.
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    // "reload" skips the browser's HTTP cache, which may still hold the previous deploy.
-    await Promise.all(PRECACHE.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)));
-    await Promise.all(CODE.map(async (url) => {
-      // Files that did not change since the last deploy are copied, not downloaded.
-      const known = await caches.match(url);
-      await (known ? cache.put(url, known) : cache.add(url));
-    }).map((work) => work.catch(() => undefined)));
+    const { response, scripts } = await fetchShell();
+    const results = await Promise.allSettled(CODE.map((url) => keepCode(cache, url)));
+    if (results.some((r) => r.status === 'rejected')) throw new Error('Network lost');
+    const refused = CODE.filter((_, i) => !results[i].value);
+    if (refused.length > 0) {
+      // One screen's file that never comes must not block updates for ever. Without the page's own scripts, though,
+      // nothing would open.
+      const before = await cache.match(REFUSALS);
+      const count = (before ? Number(await before.text()) : 0) + 1;
+      await cache.put(REFUSALS, new Response(String(count)));
+      if (count < MAX_REFUSALS || refused.some((url) => scripts.includes(url))) throw new Error('Missing code');
+    }
+    await cache.put(SHELL, response);
+    await Promise.all(EXTRAS.map((url) => cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)));
     await self.skipWaiting();
   })());
 });
@@ -36,14 +73,14 @@ const isPrivate = (url) => url.pathname.startsWith('/api/') || url.pathname === 
 const isHashed = (url) => url.pathname.startsWith('/_expo/static/') || url.pathname.startsWith('/assets/');
 const isStable = (url) => url.pathname.startsWith('/lottie/') || url.pathname.startsWith('/icons/') || url.pathname === '/manifest.json';
 
-/** Network first: a page is stale only when there is no network at all. */
+/**
+ * Network first: a page is stale only when there is no network at all. The copy in the cache is always the one of
+ * this build: a newer page would name scripts that are not here.
+ */
 async function page(request) {
   const cache = await caches.open(CACHE);
   try {
     const response = await fetch(request);
-    if (response.ok && (response.headers.get('content-type') || '').includes('text/html')) {
-      await cache.put(SHELL, response.clone());
-    }
     // The proxy answers 5xx while the server restarts during a deploy.
     if (response.status < 500) return response;
     return (await cache.match(SHELL)) || response;
@@ -58,7 +95,7 @@ async function hashed(request) {
   if (known) return known;
   const response = await fetch(request);
   // A missing file is answered with index.html: never keep that under a script's name.
-  if (response.ok && !(response.headers.get('content-type') || '').includes('text/html')) {
+  if (response.ok && !isHtml(response)) {
     await cache.put(request, response.clone());
   }
   return response;

@@ -27,15 +27,40 @@ git commit -m "Pigeon 2"
 Then stop and tell the owner that the branch `pigeon-2` is ready and nothing is online yet.
 
 ## Task: release (in this order; ask before each step)
+0. **Ask the owner: "How was version 1 installed on the phones, from Google Play or from an APK file?"**
+   From an APK built with this Expo project: the new APK should install over it. From Google Play: it may be refused
+   ("app not installed"). Then version 1 must be uninstalled first, and people log in again with their password.
+   Do not promise that it installs over version 1 before you know the answer.
 1. **Android APK**, from `apps/mobile`: `npx eas-cli build -p android --profile preview` (the owner must be logged in to Expo).
-   The owner installs it and checks that it opens and does not close by itself. Until step 3 it talks to the version 1
-   server, so new features may fail: that is expected.
+   Only the owner installs it now. Do not send it to other people before step 4 is fine.
+   Until step 3 this app talks to the version 1 server. What the owner should see:
+   - Works: login, the chat list, 1:1 chats with text, stickers and voice notes.
+   - Does not work yet, and is not a bug: groups, photos, videos and files, polls, postcards, games, the nest page and
+     pigeon levels, sealed letters, display names and profile photos, who is online, new reaction emojis, texts over 1000 characters.
+   - If the app closes by itself, or the chat list or a 1:1 chat shows an error: stop and tell the owner.
 2. **Terms**: the owner reads `apps/mobile/src/i18n/legal.ts`. Everybody will be asked to accept these terms.
-3. **Server**: read `docs/UPGRADE.md`, then merge to `master` after the owner's yes. The deploy backs up the database first.
+3. **Server**: read all of `docs/UPGRADE.md`. Choose a quiet hour with the owner: Pigeon is offline for a few minutes, and
+   **whoever opens the old app in those minutes is logged out**. Everybody needs their password or a recovery code ready.
+   Then merge to `master` after the owner's yes. The deploy backs up the database first.
 4. **Check**: `https://DOMAIN/api/health` answers, an old account can log in, old messages and the pigeon are there.
 5. **Everybody installs the new APK.** Version 1 apps cannot update themselves and only see 1:1 chats.
 
-Going back: `bash /opt/pigeon/deploy/rollback.sh` on the server, run by the owner. Messages sent after the upgrade are lost.
+### If the deploy goes wrong
+Read the log on the server first: `tail -n 40 /opt/pigeon/backups/logs/latest.log`. Look at the last line:
+- `RESULT: deploy OK`: it worked, even if GitHub shows an error because the connection was lost.
+- `RESULT: deploy FAILED`: show the log to the owner and wait.
+- No `RESULT` line: it is still running, or the server was restarted. Wait 15 minutes and look again. If the log did not
+  change, run the same deploy again. That is safe.
+- `REFUSED: another deploy or rollback is running` (code 75): nothing was started. Wait for the other one, then try again.
+
+### Going back (only the owner runs this, on the server)
+- To the last version that worked: `bash /opt/pigeon/deploy/rollback.sh`
+- To version 1, even after many deploys: `bash /opt/pigeon/deploy/rollback.sh version-1`
+
+Both delete every message and account created after the backup they restore. They ask first.
+**After a rollback, do not push to `master` and do not run the "Deploy VPS" workflow until the problem is fixed.** `master` still
+has the newer version, and either one would upgrade the server again.
+Never delete `/opt/pigeon/backups/version-1`: it is the only way back to version 1.
 
 ## What is tested and what is not
 - Tested: unit, server and browser (Chrome) tests; upgrade from version 1, a failed upgrade and rollback on a local copy.

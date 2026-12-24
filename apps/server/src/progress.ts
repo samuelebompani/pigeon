@@ -14,6 +14,7 @@ import {
   PIGEON_MSGS_PER_HOUR,
   romeDay,
   romeHour,
+  seasonalScenery,
   lookKeys,
   pigeonStyleFromRow,
   unlocksAtLevel,
@@ -290,7 +291,7 @@ export async function buildProgress(chatId: number, nowMs = Date.now()): Promise
     level,
     levelXp: xpForLevel(level),
     nextLevelXp: next > xpForLevel(level) ? next : null,
-    scenery: pigeon.scenery,
+    scenery: seasonalScenery(pigeon.scenery, level, nowMs),
     awayUntil: away ? toIsoRequired(away) : null,
     // What it wears now counts too: after taking it off, it can be put back on.
     kept: [...new Set([...pigeon.kept, ...lookKeys(pigeonStyleFromRow(pigeon as unknown as Record<string, unknown>))])],
@@ -373,7 +374,7 @@ export async function onUserMessage(chatId: number, userId: number, kind: UserMe
     const errands: ErrandKind[] = ['both_write'];
     if (kind === 'image') errands.push('send_photo');
     if (kind === 'voice') errands.push('send_voice');
-    if (kind === 'postcard') errands.push('send_postcard');
+    // 'send_postcard' is booked by insertPostcard: by now the pigeon is out and the errand would look impossible.
     const errandOpen = state.errand_kind === null || (!state.errand_done && errands.includes(state.errand_kind));
 
     // Only answering somebody earns XP, so writing alone is worth nothing.

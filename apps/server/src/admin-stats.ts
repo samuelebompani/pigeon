@@ -132,7 +132,6 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats & 
 
   const [
     interactionRow,
-    pigeonNames,
     personalityRows,
     stageRows,
     stickerRows,
@@ -158,11 +157,6 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats & 
               (SELECT COUNT(*)::int FROM reports WHERE status = 'open') AS reports_open,
               (SELECT COUNT(*)::int FROM reports WHERE status = 'reviewed') AS reports_reviewed,
               (SELECT COUNT(*)::int FROM reports WHERE status = 'dismissed') AS reports_dismissed`,
-    ),
-    query<{ name: string }>(
-      `SELECT DISTINCT name FROM pigeon_registry
-        WHERE name IS NOT NULL AND name <> ''
-        ORDER BY name ASC`,
     ),
     query<{ personality: string; count: number }>(
       `SELECT personality, COUNT(*)::int AS count FROM pigeon_registry
@@ -227,7 +221,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats & 
             (SELECT COUNT(*)::int FROM chat_members cm JOIN chats c ON c.id = cm.chat_id
               WHERE c.kind = 'group' AND cm.left_at IS NULL) AS members,
             (SELECT COUNT(*)::int FROM media) AS files,
-            (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM media) AS bytes,
+            (SELECT COALESCE(SUM(size_bytes::bigint + thumb_bytes), 0)::bigint FROM media) AS bytes,
             (SELECT COUNT(*)::int FROM polls) AS polls,
             (SELECT COUNT(*)::int FROM postcards) AS postcards,
             (SELECT COUNT(*)::int FROM secret_chats WHERE closed_at IS NULL) AS "secretChats",
@@ -333,7 +327,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats & 
       new30d: num(registry?.new_30d),
       avgAgeDays: num(pigeons?.avg_age_days),
       withoutPigeon: num(pigeons?.without_pigeon),
-      names: pigeonNames.map((r) => r.name),
+      names: [], // people choose them in private chats; version 1 apps still expect the list
       stages: PIGEON_LIFE_STAGES.map((key) => ({ key, count: stageMap.get(key) ?? 0 })),
       hunger: {
         total: hungerRows.length,

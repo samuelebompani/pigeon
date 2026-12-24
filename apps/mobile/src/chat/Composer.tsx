@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, PanResponder, Platform, TextInput, View, type TextInputInstance } from 'react-native';
+import { useIsFocused } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { MESSAGE_MAX_CHARS } from '@pigeon/shared';
 import { chats, messages as letters, useDraft, type ChatMessage, type OutgoingMessage } from '../data';
@@ -7,7 +8,7 @@ import { useErrorText, useI18n } from '../i18n';
 import { messagePreview } from '../message-preview';
 import { fonts, makeStyles, useTheme } from '../theme';
 import {
-  haptic, IconButton, MAX_VOICE_MS, Menu, Press, Segmented, Txt, useToast, useVoicePermission, useWide, VoiceRecorder,
+  haptic, IconButton, MAX_VOICE_MS, Menu, Press, Segmented, Txt, useBackCloses, useHardwareBack, useToast, useVoicePermission, useWide, VoiceRecorder,
   type VoiceRecorderHandle, type VoiceRecording,
 } from '../ui';
 import { pickFiles, pickPhotos, takePhoto, type Picked } from './attachments';
@@ -33,6 +34,8 @@ export type ComposerProps = {
   editing: ChatMessage | null;
   replying: ChatMessage | null;
   onEndEdit: () => void;
+  /** The new text did not arrive: back to editing, with what was written. */
+  onEditAgain: (message: ChatMessage) => void;
   onCancelReply: () => void;
   /** Arrow up in an empty field. */
   onEditLast: () => void;
@@ -42,7 +45,7 @@ export type ComposerProps = {
   postcardBlock: string | null;
 };
 
-export function Composer({ title, active, editing, replying, onEndEdit, onCancelReply, onEditLast, onSent, postcardBlock }: ComposerProps) {
+export function Composer({ title, active, editing, replying, onEndEdit, onEditAgain, onCancelReply, onEditLast, onSent, postcardBlock }: ComposerProps) {
   const { chatId, members, isGroup, myId, pigeonName } = useRoom();
   const { t } = useI18n();
   const { colors, scheme } = useTheme();
@@ -54,6 +57,7 @@ export function Composer({ title, active, editing, replying, onEndEdit, onCancel
   const [draft, setDraft] = useDraft(chatId);
   // Editing has its own text, so the draft is still there afterwards.
   const [editText, setEditText] = useState('');
+  const unsaved = useRef<{ id: number; text: string } | null>(null);
   const text = editing ? editText : draft.text;
   const selection = useRef({ start: 0, end: 0 });
   const [cursor, setCursor] = useState(0);
@@ -91,8 +95,10 @@ export function Composer({ title, active, editing, replying, onEndEdit, onCancel
   useEffect(() => {
     if (editing) {
       setPanel(null);
-      setEditText(editing.content);
-      selection.current = { start: editing.content.length, end: editing.content.length };
+      const from = unsaved.current?.id === editing.id ? unsaved.current.text : editing.content;
+      unsaved.current = null;
+      setEditText(from);
+      selection.current = { start: from.length, end: from.length };
       setTimeout(() => input.current?.focus(), 80);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,7 +139,13 @@ export function Composer({ title, active, editing, replying, onEndEdit, onCancel
     if (editing) {
       if (!content && !editing.media) return;
       onEndEdit();
-      if (content !== editing.content) letters.edit(editing, content).catch((err: unknown) => showToast(errorText(err), { tone: 'error' }));
+      if (content !== editing.content) {
+        letters.edit(editing, content).catch((err: unknown) => {
+          showToast(errorText(err), { tone: 'error' });
+          unsaved.current = { id: editing.id, text: content };
+          onEditAgain(editing);
+        });
+      }
       return;
     }
     if (!content) return;
@@ -283,6 +295,10 @@ export function Composer({ title, active, editing, replying, onEndEdit, onCancel
   }, []);
 
   // --- Panels ----------------------------------------------------------------------------------
+  // Back closes the emoji and stickers before it leaves the chat.
+  const onScreen = useIsFocused();
+  useBackCloses(panel !== null && onScreen, () => setPanel(null));
+  useHardwareBack(panel !== null && onScreen, () => setPanel(null));
   const togglePanel = () => {
     if (panel) {
       setPanel(null);

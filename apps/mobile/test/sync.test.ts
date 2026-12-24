@@ -11,15 +11,21 @@ const running: Sync[] = [];
 afterEach(async () => { for (const s of running.splice(0)) await s.stop(false); });
 
 /** One device talking to one chat (id 10) on a fake server. */
-function device(data = new Map<string, unknown>()) {
-  const srv = { online: true, messages: range(1, 5), calls: [] as string[], vaultCleared: 0, wipeOrder: [] as string[], focus: null as number | null, delay: 0 };
+type Options = { readable?: boolean; mark?: { set: boolean } };
+function device(data = new Map<string, unknown>(), { readable = true, mark }: Options = {}) {
+  const srv = { online: true, messages: range(1, 5), calls: [] as string[], vaultCleared: 0, wipeOrder: [] as string[], focus: null as number | null, delay: 0, late: null as MessageV2 | null };
   const request = async (path: string, opts: { method?: string; body?: Record<string, unknown> } = {}) => {
     srv.calls.push(`${opts.method ?? 'GET'} ${path}`);
     await tick(srv.delay || 1);
     if (!srv.online) throw new ApiRequestError('common.network', '', 0);
     const last = srv.messages.at(-1);
     if (path === '/api/home') return home([conversation(10, { lastMessage: last ?? null })]);
-    if (path === '/api/chats/10') return chat(srv.messages.slice(-50), { hasMore: srv.messages.length > 50 });
+    if (path === '/api/chats/10') {
+      const page = chat(srv.messages.slice(-50), { hasMore: srv.messages.length > 50 });
+      if (srv.late) srv.messages.push(srv.late);
+      srv.late = null;
+      return page;
+    }
     const query = /messages\?(after|before)=(\d+)/.exec(path);
     if (query) {
       const id = Number(query[2]);
@@ -38,7 +44,9 @@ function device(data = new Map<string, unknown>()) {
   const store = new Store();
   const sync = new Sync({
     api: { request, upload: async () => ({ media: { id: 1 } }) } as unknown as Api,
-    db: memoryDb(data), files: noFiles, store, realtime: { getActiveFocus: () => srv.focus },
+    db: readable ? memoryDb(data) : { ...memoryDb(data), read: async () => ({ read: false, value: null }) }, ownerRetryMs: 1,
+    ...(mark ? { wipe: { begin: async () => { mark.set = true; }, pending: async () => mark.set, done: async () => { mark.set = false; } } } : {}),
+    files: noFiles, store, realtime: { getActiveFocus: () => srv.focus },
     beforeWipe: async () => { srv.wipeOrder.push('secret'); },
     vault: { clear: async () => { srv.vaultCleared += 1; srv.wipeOrder.push('vault'); } }, buildForm: async () => new FormData(), saveDelayMs: 1,
   });
@@ -50,8 +58,8 @@ function device(data = new Map<string, unknown>()) {
   return { srv, store, sync, data, push, ids: () => store.getMessages(10).map((m) => m.id) };
 }
 
-async function opened(data?: Map<string, unknown>) {
-  const d = device(data);
+async function opened(data?: Map<string, unknown>, options?: Options) {
+  const d = device(data, options);
   await d.sync.start(ME);
   d.sync.handle({ type: 'ws:connected' });
   const close = d.sync.openChat(10);
@@ -206,4 +214,91 @@ test('being removed from a chat takes it off screen and disk', async () => {
   assert.equal(d.data.has('chat:10'), false);
   assert.deepEqual(d.ids(), []);
   assert.ok(d.store.getChat(10).error);
+});
+
+test('a disk that cannot be read is left alone, and shows and sends nothing of it', async () => {
+  const first = await opened();
+  first.srv.online = false;
+  first.sync.send(10, { content: 'waiting' });
+  first.sync.setDraft(10, { text: 'coo', replyToId: null });
+  await tick(20);
+  await first.sync.stop(false);
+  const before = JSON.stringify([...first.data]);
+
+  // Nobody knows whose data this is: it could be another account's.
+  const blind = device(first.data, { readable: false });
+  blind.srv.online = false;
+  blind.sync.setDraft(10, { text: 'mine', replyToId: null });
+  assert.equal(await blind.sync.start(user(9)), false);
+  await tick(20);
+  assert.equal(blind.store.getHome().conversations.length, 0);
+  assert.deepEqual(blind.ids(), []);
+  blind.srv.online = true;
+  blind.sync.handle({ type: 'ws:connected' });
+  await tick(30);
+  await blind.sync.flush();
+  assert.ok(!blind.srv.calls.includes('POST /api/chats/10/messages'));
+  await blind.sync.stop(false);
+  assert.equal(JSON.stringify([...first.data]), before);
+  assert.deepEqual(blind.srv.wipeOrder, []);
+});
+
+test('after an expired session nothing is visible, and the same account finds everything again', async () => {
+  const d = await opened();
+  d.srv.online = false;
+  d.sync.send(10, { content: 'unsent' });
+  await tick(20);
+  d.sync.setDraft(10, { text: 'half a', replyToId: null });
+  await d.sync.stop(false);
+  assert.deepEqual([d.store.getHome().conversations.length, d.ids(), d.store.getDraft(10).text], [0, [], '']);
+  assert.deepEqual(d.srv.wipeOrder, []);
+  d.srv.online = true;
+  assert.equal(await d.sync.start(ME), true);
+  assert.equal(d.store.getDraft(10).text, 'half a');
+  await until(() => d.srv.messages.some((m) => m.content === 'unsent'), 'sent after signing in again');
+});
+
+test('a chosen logout cut short is finished at the next start, before anything is shown', async () => {
+  const mark = { set: false };
+  const first = await opened(undefined, { mark });
+  await first.sync.flush();
+  // The app dies right after the mark was written.
+  mark.set = true;
+  const signedOut = device(first.data, { mark });
+  await signedOut.sync.finishWipe();
+  assert.deepEqual([first.data.size, mark.set, signedOut.srv.wipeOrder], [0, false, ['secret', 'vault']]);
+
+  // The same with the session still stored.
+  first.data.set('owner', 1).set('draft:10', { text: 'old', replyToId: null });
+  mark.set = true;
+  const again = device(first.data, { mark });
+  assert.equal(await again.sync.start(ME), true);
+  assert.deepEqual([again.store.getDraft(10).text, first.data.get('owner'), mark.set], ['', 1, false]);
+});
+
+test('the mark stays until the disk is really empty', async () => {
+  const mark = { set: false };
+  const d = device(new Map<string, unknown>([['owner', 1]]), { mark, readable: false });
+  await d.sync.stop(true);
+  assert.equal(mark.set, true);
+  assert.equal(await d.sync.start(ME), false);
+});
+
+test('an expiring tab does not write back what another tab has just wiped', async () => {
+  const d = await opened();
+  d.sync.setDraft(10, { text: 'late', replyToId: null });
+  d.data.clear();
+  await d.sync.stop(false);
+  assert.equal(d.data.size, 0);
+});
+
+test('a message sent while a chat is loading for the first time is not lost to a new connection', async () => {
+  const d = device();
+  await d.sync.start(ME);
+  d.srv.delay = 15;
+  d.sync.openChat(10);
+  await tick(5);
+  d.srv.late = message(6); // after the server has read its page, before the answer and the socket
+  d.sync.handle({ type: 'ws:connected' });
+  await until(() => d.ids().includes(6), 'caught up');
 });

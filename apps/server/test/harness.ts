@@ -45,6 +45,7 @@ export async function boot(schema: string, env: Record<string, string> = {}) {
     return fetch(route.startsWith('http') ? route : `${base}${route}`, {
       method,
       body: init.body,
+      ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {}),
       headers: {
         ...(person ? { authorization: `Bearer ${person.token}` } : {}),
         ...(person?.v2 === false ? {} : { 'x-pigeon-client': '2' }),

@@ -6,7 +6,7 @@ import { formatListTime } from '../../../src/format';
 import { useI18n } from '../../../src/i18n';
 import type { SecretChatView } from '../../../src/secret/manager';
 import { Airmail, Envelope, Facts, ProblemBanner, TrustBadge, usePaper } from '../../../src/secret-ui/Parts';
-import { groupChats, safeIso } from '../../../src/secret-ui/view';
+import { groupChats, isRefused, safeIso } from '../../../src/secret-ui/view';
 import { Badge, Button, EmptyState, Header, IconButton, makeStyles, Press, Screen, Txt, useTheme, UserAvatar } from '../../../src/ui';
 
 export default function SecretList() {
@@ -55,7 +55,7 @@ function Row({ chat, onPress }: { chat: SecretChatView; onPress: () => void }) {
   const name = chat.partner.displayName || chat.partner.username;
   const open = chat.status === 'open';
   const text = open ? (chat.unread > 0 ? t('secret.unread', { count: chat.unread }) : !chat.last ? t('secret.row.noLetters') : t(chat.last.mine ? 'secret.row.mine' : 'secret.row.letter'))
-    : t(`secret.row.${chat.status}` as 'secret.row.lost');
+    : isRefused(chat) ? t('secret.refusedRow') : t(`secret.row.${chat.status}` as 'secret.row.lost');
   const when = safeIso(chat.last?.arrivedAt ?? Date.parse(chat.createdAt));
   return (
     <Press onPress={onPress} accessibilityLabel={`${name}. ${text}`} style={styles.row} testID={`secret-row-${chat.status}`}>

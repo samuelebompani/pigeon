@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { DISAPPEARING_OPTIONS } from '@pigeon/shared';
-import { chats, chatTitle, isMuted, type ChatInfo } from '../data';
+import { chats, chatTitle, isMuted, useSecretChats, type ChatInfo } from '../data';
 import { muteUntil } from '../home/logic';
 import { useErrorText, useI18n } from '../i18n';
+import { hasLetters } from '../secret-ui/view';
 import { Menu, useDialog, useToast, type MenuItem } from '../ui';
 import type { Anchor } from './room';
 
@@ -17,6 +18,7 @@ export function useChatMenu(info: ChatInfo, { onReport, onSearch }: { onReport: 
   const errorText = useErrorText();
   const { showToast } = useToast();
   const { confirm } = useDialog();
+  const sealed = hasLetters(useSecretChats().chats, info.partner?.id);
   const [at, setAt] = useState<Anchor>(null);
   const [which, setWhich] = useState<Which | null>(null);
   const name = chatTitle(info);
@@ -36,7 +38,8 @@ export function useChatMenu(info: ChatInfo, { onReport, onSearch }: { onReport: 
       run(chats.unblock(chatId), t('chat.unblockedDone', { username: name }));
       return;
     }
-    if (await confirm({ title: t('chat.blockTitle', { name }), body: t('chat.blockedByMeBody'), confirmLabel: t('chat.blockShort'), danger: true })) {
+    const body = [t('chat.blockedByMeBody'), sealed ? t('secret.blockWarning') : ''].filter(Boolean).join('\n\n');
+    if (await confirm({ title: t('chat.blockTitle', { name }), body, confirmLabel: t('chat.blockShort'), danger: true })) {
       run(chats.block(chatId), t('chat.blockedDone', { username: name }));
     }
   };

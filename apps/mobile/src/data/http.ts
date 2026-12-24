@@ -1,5 +1,7 @@
 import { CLIENT_HEADER, CLIENT_VERSION, type Me } from '@pigeon/shared';
 
+import { fromOldServer, fullAnswer, fullUser } from './compat';
+
 export type Session = { user: Me; accessToken: string; refreshToken: string };
 
 export class ApiRequestError extends Error {
@@ -30,7 +32,7 @@ export type UploadOptions = {
 };
 
 /** What happened to the session: refreshed tokens, or the server said it is over. */
-export type SessionChange = 'refreshed' | 'expired' | 'adopted';
+export type SessionChange = 'refreshed' | 'expired' | 'revoked' | 'adopted';
 export type RefreshResult = 'ok' | 'offline' | 'expired';
 
 type Raw = { status: number; data: unknown };
@@ -56,6 +58,8 @@ export function createApi(deps: ApiDeps) {
   const doFetch: typeof fetch = deps.fetch ?? ((...args) => fetch(...args));
   let session: Session | null = null;
   let refreshing: Promise<RefreshResult> | null = null;
+  /** From the last answer that showed it: a rollback can bring version 1 back at any time. */
+  let oldServer = false;
 
   async function raw(path: string, opts: RequestOptions, token: string | null): Promise<Raw> {
     const controller = new AbortController();
@@ -124,12 +128,13 @@ export function createApi(deps: ApiDeps) {
     if (session?.refreshToken !== used) return session ? 'ok' : 'expired';
     const next = result.data as Session | null;
     if (result.status === 200 && next?.accessToken && next.refreshToken) {
-      commit({ ...session, ...next, user: next.user ?? session.user }, 'refreshed');
+      commit({ ...session, ...next, user: fullUser(next.user ?? session.user) }, 'refreshed');
       return 'ok';
     }
     if (result.status !== 401) return 'offline'; // a 5xx or 429 says nothing about the session
     if (await adoptStored(used)) return 'ok';
-    commit(null, 'expired');
+    // Revoked: signed out from another device, new password or account deleted.
+    commit(null, errorOf(result.data)?.code === 'auth.session_revoked' ? 'revoked' : 'expired');
     return 'expired';
   }
 
@@ -143,22 +148,35 @@ export function createApi(deps: ApiDeps) {
 
   /** Runs a call with the current token, refreshing once if the server says it is dead. */
   async function withToken(call: (token: string | null) => Promise<Raw>): Promise<Raw> {
+    // Whoever signs in meanwhile must not send this request again in their own name.
+    const owner = session?.user.id;
+    const sameOwner = () => {
+      if (session && session.user.id !== owner) throw new ApiRequestError('common.cancelled', 'Another account signed in', 0);
+    };
     if (refreshing) await refreshing;
+    sameOwner();
     const token = session?.accessToken ?? null;
     const first = await call(token);
     if (first.status !== 401 || !TOKEN_CODES.has(errorOf(first.data)?.code ?? '') || !session) return first;
+    sameOwner();
     // Someone else may have refreshed while this request was in flight.
     if (session.accessToken === token) {
       const outcome = await refresh();
       if (outcome === 'offline') throw new ApiRequestError('common.network', 'Network error', 0);
       if (outcome === 'expired') return first;
+      sameOwner();
     }
     return call(session?.accessToken ?? null);
   }
 
   function unwrap<T>(result: Raw): T {
-    if (result.status >= 200 && result.status < 300) return result.data as T;
+    if (result.status >= 200 && result.status < 300) {
+      oldServer = fromOldServer(result.data) ?? oldServer;
+      return fullAnswer(result.data) as T;
+    }
     const err = errorOf(result.data);
+    // Only an address the server does not have answers like this: a feature newer than the server.
+    if (result.status === 404 && err?.code === 'common.not_found') throw new ApiRequestError('common.unsupported', err.message ?? '', 404);
     throw new ApiRequestError(err?.code ?? 'common.server', err?.message ?? 'Request failed', result.status);
   }
 
@@ -228,6 +246,8 @@ export function createApi(deps: ApiDeps) {
     upload,
     refresh,
     getSession: () => session,
+    /** True for a version 1 server, which silently ignores fields it does not know. */
+    isOldServer: () => oldServer,
     setSession: (next: Session | null) => {
       session = next;
     },

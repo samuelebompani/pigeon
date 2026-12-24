@@ -20,6 +20,7 @@ import { GlobalNotifier } from '../src/notifications';
 import { ThemeProvider, useTheme } from '../src/theme';
 import { ToastProvider } from '../src/toast';
 import { DialogProvider, RootErrorBoundary, Txt } from '../src/ui';
+import { watchKeyboardBack } from '../src/ui/hardware-back';
 import { OtaUpdater } from '../src/updates';
 
 /** Longest wait for fonts. A font that fails must never keep the app closed: the system font will do. */
@@ -113,6 +114,7 @@ export default function RootLayout() {
     const timer = setTimeout(() => setWaited(true), FONT_PATIENCE_MS);
     return () => clearTimeout(timer);
   }, []);
+  useEffect(watchKeyboardBack, []);
 
   return (
     <SafeAreaProvider>

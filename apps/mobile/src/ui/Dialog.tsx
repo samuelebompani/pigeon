@@ -4,6 +4,7 @@ import { haptic } from '../haptics';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { useBackCloses } from './back';
+import { closedKeyboard } from './hardware-back';
 import { Button } from './Button';
 import { Field } from './Field';
 import { useWebKeyboardInset } from './hooks';
@@ -73,7 +74,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
     <DialogContext.Provider value={api}>
       {children}
       {mounted && shown ? (
-        <Modal visible transparent animationType="none" onRequestClose={() => answer(false)} statusBarTranslucent navigationBarTranslucent>
+        <Modal visible transparent animationType="none" onRequestClose={() => { if (!closedKeyboard()) answer(false); }} statusBarTranslucent navigationBarTranslucent>
           <KeyboardAvoidingView
             behavior={Platform.OS === 'web' ? undefined : 'padding'}
             style={[styles.root, { paddingBottom: webInset + 24 }]}
@@ -107,13 +108,13 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
               ) : null}
               <View style={styles.buttons}>
                 {shown.kind !== 'alert' ? (
-                  <Button title={shown.options.cancelLabel ?? t('common.cancel')} variant="secondary" style={{ flex: 1 }} onPress={() => answer(false)} />
+                  <Button title={shown.options.cancelLabel ?? t('common.cancel')} variant="secondary" style={styles.button} onPress={() => answer(false)} />
                 ) : null}
                 <Button
                   title={shown.options.confirmLabel ?? t('common.ok')}
                   variant={shown.options.danger ? 'danger' : 'primary'}
                   disabled={shown.kind === 'prompt' && text.trim() === ''}
-                  style={{ flex: 1 }}
+                  style={styles.button}
                   onPress={() => answer(true)}
                 />
               </View>
@@ -137,5 +138,7 @@ export function useDialog(): DialogApi {
 const styles = StyleSheet.create({
   root: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   card: { zIndex: 1, width: '100%', maxWidth: 400, padding: 22, gap: 12 },
-  buttons: { flexDirection: 'row', gap: 10, paddingTop: 6 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 6 },
+  // Two halves while the words fit, one under the other when they do not.
+  button: { flexGrow: 1, minWidth: '45%', maxWidth: '100%' },
 });

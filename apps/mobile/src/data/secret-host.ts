@@ -2,7 +2,13 @@
 // a device, secret chats are "unavailable" and everything else goes on.
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { SecretChatView } from '../secret/manager';
+import { Platform } from 'react-native';
+import { processLocks, strictRecords, strictVault, webLocks } from '../secret/adapters';
 import type { SecretMessage } from '../secret/session';
+import { createWipe } from '../secret/wipe';
+import { storage } from '../storage';
+import { localDb } from './open-db';
+import { vault } from './vault';
 
 type Manager = ReturnType<typeof import('../secret/create').createSecretChats>;
 type Host = { status: 'off' | 'ready' | 'unavailable'; manager: Manager | null; /** Why the first sync failed. */ error: unknown };
@@ -21,9 +27,26 @@ function set(next: Host): void {
   for (const listener of [...listeners]) listener();
 }
 
-export function startSecretChats(userId: number): void {
+const wipe = createWipe({
+  mark: strictVault(storage),
+  vault,
+  records: strictRecords(localDb),
+  locks: Platform.OS === 'web' ? webLocks(typeof navigator === 'undefined' ? undefined : navigator.locks) : processLocks(),
+});
+/** Finishes a logout that was cut short. Called when the app starts, also with nobody signed in. */
+export const finishSecretWipe = (): Promise<void> => wipe.finish();
+
+/** Changes when the session ends: a start that was still waiting is then forgotten. */
+let turn = 0;
+
+export async function startSecretChats(userId: number): Promise<void> {
   if (host.manager) return;
+  turn += 1;
+  const mine = turn;
   try {
+    // First, or an old mark would later take the keys made from now on.
+    await finishSecretWipe();
+    if (mine !== turn) return;
     const { createSecretChats } = require('../secret/create') as typeof import('../secret/create');
     const manager = createSecretChats(userId);
     set({ status: 'ready', manager, error: null });
@@ -31,14 +54,21 @@ export function startSecretChats(userId: number): void {
       if (host.manager === manager) set({ ...host, error });
     });
   } catch (error) {
+    if (mine !== turn) return;
     // Only the name: messages and values stay out of the logs here.
     console.warn('[secret] not available:', (error as Error)?.name);
     set({ status: 'unavailable', manager: null, error });
   }
 }
 
-/** The app is closing or reloading: keeps keys and letters. */
+/** This session cannot use the disk. */
+export function secretChatsUnavailable(): void {
+  if (!host.manager) set({ status: 'unavailable', manager: null, error: null });
+}
+
+/** The app is closing or reloading, or the session expired: keeps keys and letters. */
 export function stopSecretChats(): void {
+  turn += 1;
   const { manager } = host;
   set(OFF);
   manager?.stop();
@@ -47,8 +77,9 @@ export function stopSecretChats(): void {
 /** Logout: letters leave the memory at once, then keys and texts leave the disk. */
 export async function destroySecretChats(): Promise<void> {
   const { manager } = host;
+  turn += 1;
   set(OFF);
-  await manager?.destroyAll();
+  await wipe.run(manager ? () => manager.destroyAll() : undefined);
 }
 
 export type UseSecretChats = Host & { chats: readonly SecretChatView[] };

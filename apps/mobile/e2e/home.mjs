@@ -208,6 +208,24 @@ try {
     await id(page, `chat-${withMarco}`).waitFor();
     await id(page, `chat-${withLuca}`).waitFor();
   });
+  await check('declining asks first, because it is final', async () => {
+    const paolo = await friend('paolo', 'Paolo', '', 'teal', 'wing');
+    const chat = await ask(paolo, 'Vendo mangime all’ingrosso');
+    await goto(page, '/home');
+    await seen(page, /mangime all/);
+    const status = async () => (await api('GET', `/api/chats/${chat}`, { token: paolo.token })).rawStatus;
+    await button(page, 'Rifiuta').click();
+    await seen(page, /È per sempre: la chat con Paolo/);
+    await shot(page, 'decline-dialog');
+    await button(page, 'Annulla').click();
+    await page.waitForTimeout(500);
+    if ((await status()) !== 'pending') return false;
+    await button(page, 'Rifiuta').click();
+    await seen(page, /È per sempre/);
+    await button(page, 'Rifiuta').click();
+    await seen(page, 'Richiesta rifiutata.');
+    return (await status()) === 'declined';
+  });
   await check('writing to somebody new by username', async () => {
     await id(page, 'new').click();
     await page.getByRole('menuitem', { name: 'Nuova chat' }).click();
@@ -547,7 +565,7 @@ try {
     await goto(page, '/settings/appearance');
     const { user } = await api('GET', '/api/me', { token: me.token });
     if (user.theme !== 'dark' || user.locale !== 'en') return false;
-    await page.getByRole('radio', { name: 'Automatic' }).click();
+    await page.getByRole('radio', { name: 'Auto' }).click();
     await button(page, 'Italiano').click();
     await seen(page, 'Aspetto e lingua');
   });
@@ -627,11 +645,12 @@ try {
       sql(`UPDATE users SET is_admin = TRUE WHERE username = '${anna}'`);
       await goto(page, '/profile');
       await button(page, 'Admin').click();
-      await seen(page, 'Novità di Pigeon 2');
+      await seen(page, 'Per periodo');
       await shots(page, 'admin');
-      for (const tab of ['Piccioni', 'Persone', 'Sicurezza']) {
+      for (const tab of ['Persone', 'Piccioni']) {
         await page.getByRole('radio', { name: tab }).locator('visible=true').click();
         await page.waitForTimeout(200);
+        if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error(`${tab} is wider than the phone`);
         await shot(page, `admin-${tab.split(' ')[0].toLowerCase()}`);
       }
       const text = await page.locator('body').innerText();

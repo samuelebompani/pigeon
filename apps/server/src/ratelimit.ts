@@ -39,9 +39,29 @@ export function recordHit(key: string, now = Date.now()): void {
 const LOGIN_MAX_FAILURES = 5; // per username
 const LOGIN_MAX_FAILURES_PER_IP = 25; // shared NATs would otherwise lock everyone out
 const LOGIN_WINDOW_MS = 15 * 60_000;
+// Checking a password is expensive even when it is right. Generous for an address, which a whole school may share.
+const LOGIN_MAX_PER_USER = 20;
+const LOGIN_MAX_PER_IP = 100;
 
 function failureCount(key: string, now: number): number {
   return (FAILURES.get(key) ?? []).filter((t) => now - t < LOGIN_WINDOW_MS).length;
+}
+
+/**
+ * What per-person limits count on: the account itself, or the name that was typed when there is none.
+ * The database and JavaScript do not agree on every capital letter (İ), so a typed name alone could be varied.
+ */
+export function accountKey(user: { id: number } | null, typed: string): string {
+  return user ? `id:${user.id}` : `name:${typed.toLowerCase()}`;
+}
+
+/** Counts a login that is about to check a password, good or bad. False when there were too many. */
+export function takeLogin(ip: string, account: string, now = Date.now()): boolean {
+  const [user, address] = [`login-user:${account}`, `login-ip:${ip}`];
+  if (!withinLimit(user, LOGIN_MAX_PER_USER, LOGIN_WINDOW_MS, now) || !withinLimit(address, LOGIN_MAX_PER_IP, LOGIN_WINDOW_MS, now)) return false;
+  recordHit(user, now);
+  recordHit(address, now);
+  return true;
 }
 
 export function loginBlocked(ip: string, username: string, now = Date.now()): boolean {

@@ -16,7 +16,8 @@ export type RoomActions = {
   openMedia: (message: ChatMessage) => void;
   retry: (message: ChatMessage) => void;
   discard: (message: ChatMessage) => void;
-  vote: (message: ChatMessage, options: number[]) => void;
+  /** False when the vote did not arrive. */
+  vote: (message: ChatMessage, options: number[]) => Promise<boolean>;
   openVoters: (message: ChatMessage) => void;
   openNest: () => void;
 };

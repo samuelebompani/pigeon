@@ -1,6 +1,7 @@
 // The UI kit. Import from here: import { Button, Screen } from '../../src/ui';
 export { Avatar, ChatAvatar, UserAvatar, type AvatarProps } from './Avatar';
 export { useBackCloses } from './back';
+export { closedKeyboard, onHardwareBack, useHardwareBack } from './hardware-back';
 export { Button, IconButton, type ButtonProps, type ButtonVariant, type IconName } from './Button';
 export {
   Badge, EmptyState, ListRow, ProgressRing, Section, Segmented, Skeleton, SkeletonRows, Switch,

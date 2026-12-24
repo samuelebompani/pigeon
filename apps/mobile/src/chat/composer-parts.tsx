@@ -13,7 +13,7 @@ import type { OutgoingMessage } from '../data';
 import { useErrorText, useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { ModalToasts } from '../toast';
-import { Button, Field, IconButton, KeyboardArea, Press, Sheet, Switch, Txt, useBackCloses, useToast } from '../ui';
+import { Button, closedKeyboard, Field, IconButton, KeyboardArea, Press, Sheet, Switch, Txt, useBackCloses, useToast } from '../ui';
 import { fromWebFiles, prepare, type Picked } from './attachments';
 import { useRoom } from './room';
 import { ALBUM_MAX, formatBytes } from './rows';
@@ -68,7 +68,7 @@ export function AttachmentPreview({ files, onChange, onAdd, onSend }: {
   useBackCloses(Boolean(shown), cancel);
   if (!shown) return null;
   return (
-    <Modal visible animationType="fade" onRequestClose={cancel} statusBarTranslucent navigationBarTranslucent>
+    <Modal visible animationType="fade" onRequestClose={() => { if (!closedKeyboard()) cancel(); }} statusBarTranslucent navigationBarTranslucent>
       <View style={{ flex: 1, backgroundColor: '#0B151E' }} testID="attachment-preview">
         <KeyboardArea offset={0}>
           <View style={{ paddingTop: insets.top + 6, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center' }}>
@@ -213,7 +213,7 @@ export function PostcardSheet({ visible, onClose, onSend }: {
       </View>
       <Field
         label={t('postcard.write')} placeholder={t('postcard.placeholder')} value={text} onChangeText={setText}
-        multiline maxLength={600} counter testID="postcard-field"
+        multiline maxLength={280} counter testID="postcard-field"
       />
       <Txt variant="label">{t('postcard.flight')}</Txt>
       <View style={{ flexDirection: 'row', gap: 8 }} accessibilityRole="radiogroup">

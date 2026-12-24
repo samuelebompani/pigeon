@@ -4,18 +4,25 @@ import { SCHEMA_SQL } from './schema';
 import { MIGRATION_002 } from './migrations/002_pigeon2';
 import { MIGRATION_003 } from './migrations/003_indexes';
 import { MIGRATION_004 } from './migrations/004_kept_looks';
+import { MIGRATION_005 } from './migrations/005_thumb_bytes';
+import { MIGRATION_006 } from './migrations/006_revoked_sessions';
 
 // Applied once, in order. Never edit a migration that has been deployed: add a new one.
 const MIGRATIONS: Array<{ id: number; sql: string }> = [
   { id: 2, sql: MIGRATION_002 },
   { id: 3, sql: MIGRATION_003 },
   { id: 4, sql: MIGRATION_004 },
+  { id: 5, sql: MIGRATION_005 },
+  { id: 6, sql: MIGRATION_006 },
 ];
 
 // Return timestamps as JS Date objects (and BIGINT ids as numbers, safe here).
 pg.types.setTypeParser(20, (value) => Number(value));
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+// A connection lost inside a transaction also emits 'error' on the client itself, and nobody listening would end the
+// process. The query that was running fails anyway, so the caller finds out.
+pool.on('connect', (client) => client.on('error', () => undefined));
 
 export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(
   text: string,

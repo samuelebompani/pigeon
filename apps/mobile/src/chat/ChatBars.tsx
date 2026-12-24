@@ -155,6 +155,11 @@ export function Gate({ info, onLeave }: { info: ChatInfo; onLeave: () => void })
       setBusy(null);
     }
   };
+  const decline = async () => {
+    if (await confirm({ title: t('chat.declineTitle'), body: t('chat.declineBody', { name }), confirmLabel: t('home.decline'), danger: true })) {
+      await run('decline', () => chats.decline(info.chatId), t('chat.requestDeclined'));
+    }
+  };
   let title = t('chat.blockedByOther');
   let body: string | null = t('chat.blockedByOtherBody');
   let buttons: React.ReactNode = null;
@@ -167,7 +172,7 @@ export function Gate({ info, onLeave }: { info: ChatInfo; onLeave: () => void })
     body = null;
     buttons = (
       <>
-        <Button title={t('home.decline')} variant="secondary" disabled={busy !== null} loading={busy === 'decline'} onPress={() => void run('decline', () => chats.decline(info.chatId), t('chat.requestDeclined'))} style={{ flex: 1 }} />
+        <Button title={t('home.decline')} variant="secondary" disabled={busy !== null} loading={busy === 'decline'} onPress={() => void decline()} style={{ flex: 1 }} />
         <Button title={t('home.accept')} variant="pink" disabled={busy !== null} loading={busy === 'accept'} onPress={() => void run('accept', () => chats.accept(info.chatId), t('chat.requestAccepted'))} style={{ flex: 1 }} />
       </>
     );

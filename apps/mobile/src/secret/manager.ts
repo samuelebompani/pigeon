@@ -35,7 +35,7 @@ export type SecretChatView = {
   last: SecretMessage | null;
 };
 
-type RealtimeLike = { type: string; chat?: unknown; envelope?: unknown };
+type RealtimeLike = { type: string; chat?: unknown; envelope?: unknown; chatId?: unknown };
 
 const NO_MESSAGES: readonly SecretMessage[] = Object.freeze([]);
 const PAGE = 200;
@@ -59,6 +59,8 @@ export class SecretChats {
   private readonly summaries = new Map<number, ChatSummary>();
   /** All texts of a chat, only while a screen shows it. The last text of every chat is also in `summaries`. */
   private readonly texts = new Map<number, readonly SecretMessage[]>();
+  /** How many screens show a chat. */
+  private readonly watching = new Map<number, number>();
   private readonly closing = new Set<number>();
   private readonly listeners = new Set<() => void>();
   private readonly queued = new Map<string, Promise<unknown>>();
@@ -119,6 +121,8 @@ export class SecretChats {
     if (this.stopped) return;
     let work: Promise<unknown> | null = null;
     if (event.type === 'ws:connected') work = this.sync();
+    // The other account was deleted, and the chat with it. The server is asked: the event alone proves nothing.
+    if (event.type === 'chat:removed' && typeof event.chatId === 'number' && this.getChat(event.chatId)) work = this.checkGone(event.chatId);
     if (event.type === 'secret:updated' && event.chat) work = this.applyAndFollow(event.chat as SecretChatInfo);
     // The envelope is only a signal. Fetching in order means an earlier one that the socket lost cannot be
     // skipped, and then destroyed by acknowledging this one.
@@ -143,7 +147,11 @@ export class SecretChats {
       }
       // A draft may hold the only key of a chat that could not be saved just now.
       if (allApplied) await this.sessions.dropOldDrafts();
-      // Not only the chats in the answer: the server lists the latest hundred.
+      // Every live chat is in the answer. One that is not may be newer than the answer, so each is asked for.
+      const listed = new Set(chats.map((c) => c.chatId));
+      for (const { chatId, status } of this.views) {
+        if (status !== 'closed' && status !== 'open' && !listed.has(chatId)) await this.checkGone(chatId).catch(() => undefined);
+      }
       for (const [chatId, { phase }] of [...this.summaries]) {
         if (phase !== 'open') continue;
         await this.catchUp(chatId).catch(() => undefined);
@@ -240,11 +248,17 @@ export class SecretChats {
   }
 
   // --- Letters ----------------------------------------------------------------------------------------------
-  /** Loads the texts for getMessages. */
+  /** Loads the texts for getMessages. Call leaveChat once for every call, also when this one fails. */
   async openChat(chatId: number): Promise<readonly SecretMessage[]> {
     this.assertRunning();
+    this.watching.set(chatId, (this.watching.get(chatId) ?? 0) + 1);
+    return this.loadTexts(chatId);
+  }
+
+  private async loadTexts(chatId: number): Promise<readonly SecretMessage[]> {
     const messages = await this.sessions.messages(chatId);
     if (this.stopped) return NO_MESSAGES;
+    if (!this.watching.has(chatId)) return messages; // the screen went away meanwhile
     this.texts.set(chatId, messages);
     this.emit();
     return messages;
@@ -252,6 +266,12 @@ export class SecretChats {
 
   /** Drops the texts from memory when the screen goes away. They stay, encrypted, on the device. */
   leaveChat(chatId: number): void {
+    const left = (this.watching.get(chatId) ?? 0) - 1;
+    if (left > 0) {
+      this.watching.set(chatId, left);
+      return;
+    }
+    this.watching.delete(chatId);
     this.texts.delete(chatId);
   }
 
@@ -464,6 +484,15 @@ export class SecretChats {
     else this.emit();
   }
 
+  /** For a chat the server no longer mentions. Any other answer, "not accepted yet" included, means it is there. */
+  private async checkGone(chatId: number): Promise<void> {
+    try {
+      await this.call(() => this.api.envelopes(chatId, this.summaries.get(chatId)?.cursor ?? 0));
+    } catch (err) {
+      if (OVER.has(toSecretError(err).code)) await this.over(chatId);
+    }
+  }
+
   /** Both sides lose their copy when either closes. */
   private async over(chatId: number): Promise<void> {
     const info = this.infos.get(chatId) ?? this.summaries.get(chatId)?.info;
@@ -515,7 +544,7 @@ export class SecretChats {
     const summary = await this.sessions.summary(chatId);
     if (summary) this.remember(summary);
     else this.forget(chatId);
-    if (summary && this.texts.has(chatId)) await this.openChat(chatId);
+    if (summary && this.texts.has(chatId)) await this.loadTexts(chatId);
     else this.emit();
   }
 

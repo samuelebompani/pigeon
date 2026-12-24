@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addDays, diaryText, DIARY_MOMENTS, drawSouvenir, ERRAND_KINDS, gameXp, levelForXp, isChristmas, LOOK_LEVELS, lockedLook, lookKeys, lookLevel, PIGEON_COLORS, PIGEON_FOODS, seasonalStyle,
   normalisePigeonStyle, pickContextPhrase, pickErrand, PIGEON_ACCESSORY_ZONES, PIGEON_MAX_LEVEL, PIGEON_PERSONALITIES,
-  pigeonAccessoryZones, romeDay, romeHour, sceneryLevel, SOUVENIRS, UNLOCKABLE_ACCESSORIES, unlocksAtLevel, weekStart,
+  pigeonAccessoryZones, romeDay, romeHour, sceneryLevel, seasonalScenery, SOUVENIRS, UNLOCKABLE_ACCESSORIES, unlocksAtLevel, weekStart,
   XP_DAILY_CAPS, xpForLevel,
 } from './index';
 
@@ -67,6 +67,8 @@ test('Christmas things come out on 1 December and go back in the box after 6 Jan
   assert.deepEqual(seasonalStyle(style, first), style);
   assert.deepEqual(seasonalStyle(style, after), { ...style, food: 'mais', accessories: ['scarf'] });
   assert.deepEqual([sceneryLevel('snow', first), sceneryLevel('snow', after)], [1, 16]);
+  assert.deepEqual([seasonalScenery('snow', 1, last), seasonalScenery('snow', 1, after), seasonalScenery('snow', 16, after)], ['snow', 'rooftop', 'snow']);
+  assert.equal(seasonalScenery('space', 1, after), 'space');
 });
 
 test('long trips bring home something new', () => {

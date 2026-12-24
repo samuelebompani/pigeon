@@ -102,9 +102,14 @@ const refreshed = await api('POST', '/api/auth/refresh', { body: { refreshToken:
 assert(refreshed.status === 200 && refreshed.data.refreshToken !== login.data.refreshToken, 'refresh rotates token');
 const replay = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
 assert(replay.data.refreshToken === refreshed.data.refreshToken, 'a retried refresh within a minute repeats its answer');
-runSql(`UPDATE refresh_tokens SET rotated_at = NOW() - INTERVAL '61 seconds' WHERE user_id = ${login.data.user.id}`);
+const minuteLater = () => runSql(`UPDATE refresh_tokens SET rotated_at = rotated_at - INTERVAL '61 seconds', last_used_at = last_used_at - INTERVAL '61 seconds' WHERE user_id = ${login.data.user.id}`);
+minuteLater();
+const lostAnswer = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
+assert(lostAnswer.data.refreshToken === refreshed.data.refreshToken, 'a late retry works while the new tokens are unused');
+await api('GET', '/api/me', { token: lostAnswer.data.accessToken });
+minuteLater();
 const lateReplay = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
-assert(lateReplay.status === 401, 'old refresh token rejected after the grace minute');
+assert(lateReplay.status === 401, 'old refresh token rejected once the new ones were used');
 
 // consent, active sessions and data export
 const noTerms = await api('POST', '/api/auth/register', { ip: 'test-ip-3', body: { username: `noterms_${suffix}`, password } });
@@ -437,8 +442,8 @@ assert(afterSwap.data.pigeon.name === candidate.name, 'new pigeon moved in');
 assert(afterSwap.data.pigeon.stage === candidate.stage, 'life stage follows the pigeon');
 const dcAfter = await api('GET', '/api/dovecote', { token: a.accessToken });
 assert(
-  dcAfter.data.pigeons.some((p) => p.name === activeName && p.origin === 'returned'),
-  'old pigeon is back in the shared dovecote',
+  dcAfter.data.pigeons.some((p) => p.origin === 'returned') && !dcAfter.data.pigeons.some((p) => p.name === activeName),
+  'old pigeon is back in the shared dovecote, without the name it had in the chat',
 );
 assert(runSql(`SELECT status || ':' || origin FROM pigeon_registry WHERE id = ${oldReg}`) === 'dovecote:returned', 'old pigeon keeps its registry entry as returned');
 assert(runSql(`SELECT status || ':' || chat_id FROM pigeon_registry WHERE id = ${candidateReg}`) === `adopted:${chatId}`, 'new pigeon is tracked as adopted');

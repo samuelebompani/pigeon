@@ -168,3 +168,16 @@ test('a file that could not be copied marks its message as unsaved', async () =>
   s.box.enqueue(10, { attachment: { kind: 'image', uri: 'blob:x', mime: 'image/jpeg', name: 'a.jpg' } });
   await until(() => Boolean(s.box.list(10)[0].unsaved), 'marked');
 });
+
+test('being offline for long does not use up the patience for a busy server', async () => {
+  let answer: () => Error | null = offline;
+  const s = setup({ post: async (entry) => { const error = answer(); if (error) throw error; return s.accept(entry); } });
+  s.box.enqueue(10, { content: 'a' });
+  for (let i = 0; i < 12; i++) {
+    await until(() => s.log.timers.length === i + 1, 'retry planned');
+    if (i === 10) answer = () => new ApiRequestError('common.server', '', 503);
+    if (i === 11) answer = () => null;
+    s.log.timers[i]();
+  }
+  await until(() => s.log.sent.length === 1, 'sent');
+});

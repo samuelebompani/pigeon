@@ -24,6 +24,8 @@ services:
       context: .
       dockerfile: apps/server/Dockerfile
     restart: unless-stopped
+    # Normally a tenth of this. If something goes wrong only the server restarts, not the database next to it.
+    mem_limit: 1536m
     environment:
       NODE_ENV: production
       PORT: 4000

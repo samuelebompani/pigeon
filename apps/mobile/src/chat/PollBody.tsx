@@ -29,8 +29,11 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
     const next = poll.multiple
       ? (chosen.includes(index) ? chosen.filter((i) => i !== index) : [...chosen, index])
       : chosen.includes(index) ? [] : [index];
-    setGuess({ base: poll, chosen: next });
-    actions.vote(message, next);
+    const mark = { base: poll, chosen: next };
+    setGuess(mark);
+    void actions.vote(message, next).then((saved) => {
+      if (!saved) setGuess((now) => (now === mark ? null : now));
+    });
   };
 
   return (

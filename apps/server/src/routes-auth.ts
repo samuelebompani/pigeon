@@ -21,6 +21,8 @@ import {
 } from '@pigeon/shared';
 import { deleteAccount } from './account-service';
 import {
+  changePassword,
+  endSessions,
   findUserById,
   findUserByIdentifier,
   findUserByUsername,
@@ -32,24 +34,24 @@ import {
   recoverAccountWithCode,
   recoverAccountWithEmailCode,
   recoveryCodeStatus,
-  revokeAllRefreshTokens,
   revokeRefreshToken,
   rotateRefreshToken,
   signAccessToken,
   userToMe,
   verifyPassword,
+  wasRevoked,
   type AppEnv,
   type UserRow,
 } from './auth';
 import { listBookmarks } from './chat-service';
-import { exec, one, query, toIsoRequired } from './db';
+import { exec, one, pool, query, toIsoRequired } from './db';
 import { badRequest, conflict, tooMany, unauthorized } from './errors';
 import { emitPresence } from './events';
 import { buildExport } from './export';
 import { cleanLine, clientIp, jsonBody, MAX_ID, parseBody, respond } from './http';
 import { sendRecoveryCodeEmail } from './mail';
 import { assertOwnAvatar, releaseMedia } from './media-store';
-import { clearLoginFailures, loginBlocked, recordHit, recordLoginFailure, withinLimit } from './ratelimit';
+import { accountKey, clearLoginFailures, loginBlocked, recordHit, recordLoginFailure, takeLogin, withinLimit } from './ratelimit';
 import { disconnectOtherSessions, disconnectSession, disconnectUser, isOnline } from './realtime';
 
 function validateUsername(username: string): void {
@@ -73,10 +75,10 @@ const oneOf = <T>(list: readonly T[]): T => list[randomInt(list.length)] as T;
 const userAgentOf = (c: { req: { header: (name: string) => string | undefined } }) =>
   (c.req.header('user-agent') ?? '').slice(0, 255);
 
-async function authPayload(user: UserRow, userAgent: string) {
-  const refresh = await issueRefreshToken(user.id, userAgent);
+async function authPayload(c: Context<AppEnv>, user: UserRow) {
+  const refresh = await issueRefreshToken(user.id, userAgentOf(c));
   return {
-    user: userToMe(user),
+    user: userToMe(user, c.get('v2')),
     accessToken: signAccessToken(user.id, user.session_epoch, refresh.sessionId),
     refreshToken: refresh.token,
   };
@@ -151,7 +153,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     }
     c.set('ip', ip);
     const recoveryCodes = await issueRecoveryCodes(user.id);
-    return c.json({ ...(await authPayload(user, userAgentOf(c))), recoveryCodes }, 201);
+    return c.json({ ...(await authPayload(c, user)), recoveryCodes }, 201);
   });
 
   api.post('/api/auth/login', async (c) => {
@@ -159,11 +161,12 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const body = parseBody(credentialsSchema, await jsonBody(c));
     const username = body.username;
     if (username === '' || body.password === '') throw badRequest('auth.missing_credentials');
-    if (loginBlocked(ip, username)) throw tooMany('auth.too_many_attempts');
+    const user = await findUserByUsername(username);
+    const account = accountKey(user, username);
+    if (loginBlocked(ip, account) || (user && !takeLogin(ip, account))) throw tooMany('auth.too_many_attempts');
 
     // Counted before the slow check, or a burst of parallel guesses would all get through.
-    recordLoginFailure(ip, username);
-    const user = await findUserByUsername(username);
+    recordLoginFailure(ip, account);
     const ok = user ? await verifyPassword(body.password, user.password_hash) : false;
     if (!user || !ok) throw unauthorized('auth.invalid_credentials');
     if (passwordNeedsRehash(user.password_hash)) {
@@ -171,18 +174,21 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       const upgraded = await hashPassword(body.password);
       await exec('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]);
     }
-    clearLoginFailures(username, ip);
-    return c.json(await authPayload(user, userAgentOf(c)));
+    clearLoginFailures(account, ip);
+    return c.json(await authPayload(c, user));
   });
 
   api.post('/api/auth/refresh', async (c) => {
     const body = parseBody(z.object({ refreshToken: z.string().min(10) }), await jsonBody(c));
     const rotated = await rotateRefreshToken(body.refreshToken, userAgentOf(c));
-    if (!rotated) throw unauthorized('auth.session_expired');
+    if (!rotated) {
+      // Version 1 apps only know the first code.
+      throw unauthorized(c.get('v2') && (await wasRevoked(body.refreshToken)) ? 'auth.session_revoked' : 'auth.session_expired');
+    }
     const user = await findUserById(rotated.userId);
     if (!user) throw unauthorized('auth.session_expired');
     return c.json({
-      user: userToMe(user),
+      user: userToMe(user, c.get('v2')),
       accessToken: signAccessToken(user.id, user.session_epoch, rotated.sessionId),
       refreshToken: rotated.refreshToken,
     });
@@ -203,7 +209,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       throw badRequest('auth.missing_credentials');
     }
     validatePassword(body.newPassword);
-    const userKey = username.toLowerCase();
+    const userKey = accountKey(await findUserByUsername(username), username);
     if (!withinLimit(`recover-ip:${ip}`, 20, 900_000) || !withinLimit(`recover-user:${userKey}`, 8, 900_000)) {
       throw tooMany('auth.too_many_attempts');
     }
@@ -213,9 +219,9 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const passwordHash = await hashPassword(body.newPassword);
     const updated = await recoverAccountWithCode(username, body.code, passwordHash);
     if (!updated) throw unauthorized('auth.invalid_recovery_code');
-    clearLoginFailures(username);
+    clearLoginFailures(userKey);
     disconnectUser(updated.id);
-    return c.json(await authPayload(updated, userAgentOf(c)));
+    return c.json(await authPayload(c, updated));
   });
 
   api.post('/api/auth/recover/request', async (c) => {
@@ -223,13 +229,13 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const body = parseBody(z.object({ identifier: z.string().trim() }), await jsonBody(c));
     const identifier = body.identifier;
     if (identifier === '') throw badRequest('auth.missing_credentials');
-    const userKey = identifier.toLowerCase();
+    const user = await findUserByIdentifier(identifier);
+    const userKey = accountKey(user, identifier);
     if (!withinLimit(`recover-mail-ip:${ip}`, 15, 900_000) || !withinLimit(`recover-mail-user:${userKey}`, 4, 900_000)) {
       throw tooMany('auth.too_many_attempts');
     }
     recordHit(`recover-mail-ip:${ip}`);
     recordHit(`recover-mail-user:${userKey}`);
-    const user = await findUserByIdentifier(identifier);
     if (user?.email) {
       const email = user.email;
       // Issue + send off the response path so unknown identifiers and accounts
@@ -237,7 +243,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       void (async () => {
         try {
           const code = await issueEmailRecoveryCode(user);
-          if (code) await sendRecoveryCodeEmail(email, user.username, code);
+          if (code) await sendRecoveryCodeEmail(email, user.username, code, user.locale);
         } catch (err) {
           console.error('[mail] recovery email failed:', (err as Error).message);
         }
@@ -258,7 +264,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       throw badRequest('auth.missing_credentials');
     }
     validatePassword(body.newPassword);
-    const userKey = identifier.toLowerCase();
+    const userKey = accountKey(await findUserByIdentifier(identifier), identifier);
     if (!withinLimit(`recover-email-ip:${ip}`, 20, 900_000) || !withinLimit(`recover-email-user:${userKey}`, 8, 900_000)) {
       throw tooMany('auth.too_many_attempts');
     }
@@ -267,14 +273,14 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const passwordHash = await hashPassword(body.newPassword);
     const updated = await recoverAccountWithEmailCode(identifier, body.code, passwordHash);
     if (!updated) throw unauthorized('auth.invalid_email_code');
-    clearLoginFailures(updated.username);
+    clearLoginFailures(accountKey(updated, updated.username));
     disconnectUser(updated.id);
-    return c.json(await authPayload(updated, userAgentOf(c)));
+    return c.json(await authPayload(c, updated));
   });
 
   // --- Me -----------------------------------------------------------------------
 
-  api.get('/api/me', (c) => c.json({ user: userToMe(c.get('user')) }));
+  api.get('/api/me', (c) => c.json({ user: userToMe(c.get('user'), c.get('v2')) }));
 
   api.patch('/api/me', async (c) => {
     const user = c.get('user');
@@ -337,7 +343,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       await releaseMedia([user.avatar_media_id]);
     }
     const fresh = await findUserById(user.id);
-    return c.json({ user: userToMe(fresh as UserRow) });
+    return c.json({ user: userToMe(fresh as UserRow, c.get('v2')) });
   });
 
   api.post('/api/me/password', async (c) => {
@@ -347,23 +353,16 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       await jsonBody(c),
     );
     if (!withinLimit(`pwchange:${user.id}`, 5, 900_000)) throw tooMany('auth.too_many_attempts');
-    if (!(await verifyPassword(body.currentPassword, user.password_hash))) {
-      recordHit(`pwchange:${user.id}`);
-      throw badRequest('auth.current_password_wrong');
-    }
+    recordHit(`pwchange:${user.id}`); // before the slow check: see login
+    if (!(await verifyPassword(body.currentPassword, user.password_hash))) throw badRequest('auth.current_password_wrong');
     validatePassword(body.newPassword);
     const passwordHash = await hashPassword(body.newPassword);
-    const updated = await one<UserRow>(
-      'UPDATE users SET password_hash = $1, session_epoch = session_epoch + 1 WHERE id = $2 RETURNING *',
-      [passwordHash, user.id],
-    );
-    await revokeAllRefreshTokens(user.id);
+    const changed = await changePassword(user.id, passwordHash, c.get('sessionId'), userAgentOf(c));
     disconnectUser(user.id);
-    const refresh = await issueRefreshToken(user.id, userAgentOf(c));
     return c.json({
-      user: userToMe(updated as UserRow),
-      accessToken: signAccessToken(user.id, (updated as UserRow).session_epoch, refresh.sessionId),
-      refreshToken: refresh.token,
+      user: userToMe(changed.user, c.get('v2')),
+      accessToken: signAccessToken(user.id, changed.user.session_epoch, changed.sessionId),
+      refreshToken: changed.token,
     });
   });
 
@@ -391,7 +390,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     }
     await exec("DELETE FROM email_codes WHERE user_id = $1 AND purpose = 'recover' AND used_at IS NULL", [user.id]);
     const fresh = await findUserById(user.id);
-    return c.json({ user: userToMe(fresh as UserRow) });
+    return c.json({ user: userToMe(fresh as UserRow, c.get('v2')) });
   });
 
   api.post('/api/me/terms', async (c) => {
@@ -404,7 +403,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
         WHERE id = $2 RETURNING *`,
       [shownTerms(c), user.id],
     );
-    return c.json({ user: userToMe(updated as UserRow) });
+    return c.json({ user: userToMe(updated as UserRow, c.get('v2')) });
   });
 
   api.get('/api/me/sessions', async (c) => {
@@ -431,8 +430,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const user = c.get('user');
     const id = Number(c.req.param('id'));
     if (!Number.isSafeInteger(id) || id <= 0) throw badRequest('validation.invalid');
-    const result = await exec('DELETE FROM refresh_tokens WHERE id = $1 AND user_id = $2', [id, user.id]);
-    const removed = (result.rowCount ?? 0) > 0;
+    const removed = (await endSessions(pool, user.id, { only: id })) > 0;
     if (removed) disconnectSession(user.id, id);
     return c.json({ ok: true, current: removed && id === c.get('sessionId') });
   });
@@ -443,7 +441,7 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     // Legacy tokens without a session id must refresh first: otherwise we would
     // delete every session including the caller's.
     if (sessionId === null) throw unauthorized('auth.session_expired');
-    await exec('DELETE FROM refresh_tokens WHERE user_id = $1 AND id <> $2', [user.id, sessionId]);
+    await endSessions(pool, user.id, { except: sessionId });
     disconnectOtherSessions(user.id, sessionId);
     return c.json({ ok: true });
   });
@@ -477,8 +475,8 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const user = c.get('user');
     const body = parseBody(z.object({ password: z.string() }), await jsonBody(c));
     if (!withinLimit(`deleteacct:${user.id}`, 5, 900_000)) throw tooMany('auth.too_many_attempts');
+    recordHit(`deleteacct:${user.id}`); // before the slow check: see login
     if (!(await verifyPassword(body.password, user.password_hash))) {
-      recordHit(`deleteacct:${user.id}`);
       throw badRequest('auth.password_wrong');
     }
     await deleteAccount(user);

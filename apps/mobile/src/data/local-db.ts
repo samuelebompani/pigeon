@@ -1,6 +1,8 @@
 /** Small key/value store behind the offline cache. SQLite on phones, IndexedDB on the web, memory in tests. */
 export interface LocalDb {
   get<T>(key: string): Promise<T | null>;
+  /** Like `get`, but tells "nothing there" from "could not look". `read` is false for the memory fallback too. */
+  read<T>(key: string): Promise<{ read: boolean; value: T | null }>;
   set(key: string, value: unknown): Promise<void>;
   /**
    * Like `set`, but resolves true only once the value is committed to disk, and false in every other case,
@@ -14,8 +16,10 @@ export interface LocalDb {
 }
 
 export function memoryDb(data: Map<string, unknown> = new Map()): LocalDb {
+  const get = async <T>(key: string) => (data.has(key) ? (structuredCloneSafe(data.get(key)) as T) : null);
   return {
-    get: async <T>(key: string) => (data.has(key) ? (structuredCloneSafe(data.get(key)) as T) : null),
+    get,
+    read: async <T>(key: string) => ({ read: true, value: await get<T>(key) }),
     set: async (key, value) => void data.set(key, structuredCloneSafe(value)),
     save: async (key, value) => {
       data.set(key, structuredCloneSafe(value));
@@ -31,6 +35,18 @@ export function memoryDb(data: Map<string, unknown> = new Map()): LocalDb {
   };
 }
 
+/** For a session that must not touch the disk: works like the real one and admits that nothing is saved. */
+export function volatileDb(): LocalDb {
+  const memory = memoryDb();
+  return {
+    ...memory,
+    save: async (key, value) => {
+      await memory.set(key, value);
+      return false;
+    },
+  };
+}
+
 function structuredCloneSafe<T>(value: T): T {
   return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
@@ -41,17 +57,15 @@ function structuredCloneSafe<T>(value: T): T {
  */
 export function resilientDb(open: () => Promise<LocalDb>): LocalDb {
   let opened: Promise<LocalDb> | null = null;
+  let onDisk = true;
   const db = () => {
-    opened ??= open().catch((err) => {
+    opened ??= open().then((real) => {
+      onDisk = true;
+      return real;
+    }, (err) => {
       console.warn('[cache] using memory only:', (err as Error)?.message);
-      const memory = memoryDb();
-      return {
-        ...memory,
-        save: async (key, value) => {
-          await memory.set(key, value);
-          return false;
-        },
-      };
+      onDisk = false;
+      return volatileDb();
     });
     return opened;
   };
@@ -65,6 +79,12 @@ export function resilientDb(open: () => Promise<LocalDb>): LocalDb {
   };
   return {
     get: <T>(key: string) => guard((d) => d.get<T>(key), null),
+    // Asked once at the start of a session: the moment to try again a database that did not open before.
+    read: async <T>(key: string) => {
+      await db();
+      if (!onDisk) opened = null;
+      return guard(async (d) => (onDisk ? d.read<T>(key) : { read: false, value: null }), { read: false, value: null });
+    },
     set: (key, value) => guard((d) => d.set(key, value), undefined),
     save: (key, value) => guard((d) => d.save(key, value), false),
     remove: (key) => guard((d) => d.remove(key), undefined),

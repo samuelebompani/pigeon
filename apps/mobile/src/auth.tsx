@@ -2,9 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { Platform } from 'react-native';
 import type { Me, MePatchV2, RegisterPayload, SessionPayload } from '@pigeon/shared';
 import { api, getApiSession } from './api';
-import { http, onSessionChange, readStoredSession, SESSION_KEY } from './data/client';
+import { ApiRequestError } from './data/http';
+import { http, markLogout, onSessionChange, readStoredSession, SESSION_KEY } from './data/client';
 import type { Session } from './data/http';
-import { unregisterPush } from './push';
+import { onAppVisible } from './lifecycle';
+import { finishUnregisterPush, unregisterPush } from './push';
 import { LANG_KEY } from './i18n';
 import { storage } from './storage';
 
@@ -49,6 +51,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // When the API client refreshes (or loses) the session, mirror it into state + storage.
   useEffect(() => {
     onSessionChange((next, change) => {
+      // Signed out from afar, maybe because the phone was stolen: delete everything, as a chosen logout does.
+      if (change === 'revoked') void markLogout();
       setSessionState(next);
       if (next) {
         // "adopted" means another tab has just stored exactly this.
@@ -87,6 +91,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [updateSession]);
+
+  // Signed out without a network: the phone may still be getting the old account's notifications.
+  const signedOut = !booting && !session;
+  useEffect(() => {
+    if (!signedOut) return;
+    void finishUnregisterPush();
+    return onAppVisible((visible) => {
+      if (visible) void finishUnregisterPush();
+    });
+  }, [signedOut]);
 
   // Web: signing out in one tab signs out all of them.
   useEffect(() => {
@@ -183,6 +197,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     const current = session;
+    // First of all: closing the app from here on must not leave messages behind.
+    await markLogout();
     await unregisterPush().catch(() => undefined);
     if (current?.refreshToken) {
       try {
@@ -205,6 +221,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Read the freshest session (tokens may have been refreshed while the PATCH was in flight).
       const current = getApiSession() ?? session;
       if (current) await updateSession({ ...current, user });
+      // A version 1 server says "done" to these and forgets them.
+      if (http.isOldServer() && (['displayName', 'bio', 'theme', 'avatarMediaId'] as const).some((key) => key in patch)) {
+        throw new ApiRequestError('common.unsupported', 'Not known to this server', 404);
+      }
       return user;
     },
     [session, updateSession],
@@ -214,6 +234,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (password: string) => {
       await unregisterPush().catch(() => undefined);
       await api('/api/me', { method: 'DELETE', body: { password } });
+      await markLogout();
       await persist(null);
     },
     [persist],

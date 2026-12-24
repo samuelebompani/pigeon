@@ -147,13 +147,16 @@ export async function acceptPigeon(chatId: number, meId: number): Promise<void> 
     const registryId = await ensureDovecoteRegistry(client, candidate);
 
     if (pigeon && pigeon.status === 'active') {
+      // The one on its way with a card has to come home first.
+      if (await awayUntil(client, chat.id)) throw conflict('pigeon.away');
       // Swap: the old pigeon goes back to the shared pool, keeping its name, look and history.
       await releasePigeonToDovecote(client, pigeon);
       await client.query(
         `UPDATE pigeons
             SET requested_by = $1, name = $2, personality = $3, color = $4, eyes = $5,
                 food = $6, accessories = $7, stage = $8, hunger = $9,
-                hunger_updated_at = NOW(), last_spoke_at = NOW(), registry_id = $10
+                hunger_updated_at = NOW(), last_spoke_at = NOW(), registry_id = $10,
+                kept = '{}'
           WHERE id = $11`,
         [
           request.requested_by,
@@ -550,6 +553,7 @@ export async function runMaintenance(nowMs = Date.now()): Promise<void> {
   await exec("DELETE FROM messages WHERE author_kind = 'pigeon' AND created_at < $1", [cutoff]);
   await exec('DELETE FROM messages WHERE expired_at IS NOT NULL AND expired_at < $1', [cutoff]);
   await exec('DELETE FROM refresh_tokens WHERE expires_at < NOW()');
+  await exec("DELETE FROM revoked_sessions WHERE revoked_at < NOW() - INTERVAL '180 days'");
 
   // Data minimisation: drop one-time codes once used or expired, and stale push tokens.
   await exec("DELETE FROM recovery_codes WHERE created_at < NOW() - INTERVAL '365 days'");

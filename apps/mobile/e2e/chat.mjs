@@ -225,7 +225,7 @@ await part('actions', async (enter) => {
   await leo.choose('Copia');
   await leo.menuOn('Ci penso io');
   await leo.choose('Salva messaggio');
-  check('message is saved', await leo.sees('Salvato nei preferiti.'));
+  check('message is saved', await leo.sees('Salvato nei messaggi salvati.'));
 
   await leo.say('Da buttare');
   await ada.sees('Da buttare');
@@ -465,9 +465,23 @@ await part('offline', async (enter) => {
   const pair = await createPair();
   const ada = await enter(pair.ada, pair.chatId);
   const leo = await enter(pair.leo, pair.chatId, { width: 1280, height: 900 });
+  await api(pair.leo.token, 'POST', `/api/chats/${pair.chatId}/messages`, { poll: { question: 'Pizza?', options: ['Bianca', 'Rossa'], multiple: false } });
   await ada.chat();
   await leo.chat();
+  await ada.say('Da correggere');
+  check('a message to correct later', await leo.sees('Da correggere'));
+  await ada.sees('Rossa');
   await ada.context.setOffline(true);
+  await ada.page.getByRole('radio', { name: 'Rossa' }).click();
+  check('a vote that did not arrive is taken back', await ada.sees(/Nessuna connessione/) && await ada.page.getByRole('radio', { name: /^Rossa/ }).getAttribute('aria-checked') === 'false');
+  await ada.menuOn('Da correggere', id('row-mine'));
+  await ada.choose('Modifica');
+  await ada.page.waitForFunction((s) => document.querySelector(s).value !== '', INPUT);
+  await ada.page.fill(INPUT, 'Corretto con pazienza');
+  await ada.page.getByLabel('Salva', { exact: true }).click();
+  await ada.sees(/Nessuna connessione/);
+  check('a correction that did not arrive is still in the field', await ada.page.waitForFunction((s) => document.querySelector(s).value === 'Corretto con pazienza', INPUT).then(() => true, () => false) && await ada.has(id('editing')));
+  await ada.page.getByLabel('Annulla', { exact: true }).last().click();
   await ada.say('Scritto in galleria');
   await ada.say('anche questo');
   check('waits with an egg', await ada.has(id('delivery-sending')));
@@ -484,6 +498,36 @@ await part('offline', async (enter) => {
   await ada.context.unroute('**/api/chats/*/messages');
   await ada.page.click(id('retry'));
   check('and retrying sends it', await leo.sees('rifiutato'));
+});
+
+// --- A postcard older than the messages on screen, on a small phone ------------------------------------------------
+await part('away', async (enter) => {
+  const pair = await createPair();
+  const { chatId } = pair;
+  await adopt(pair, null, 4);
+  await api(pair.ada.token, 'POST', `/api/chats/${chatId}/messages`, { content: 'Torno presto', postcard: { design: 'skyline', flightSeconds: 28800 } });
+  sql(`INSERT INTO messages (chat_id, user_id, author_kind, content) SELECT ${chatId}, (SELECT id FROM users WHERE username = '${pair.leo.username}'), 'user', 'riga ' || i FROM generate_series(1, 120) i`);
+  const leo = await enter(pair.leo, chatId, { width: 360, height: 740 });
+  await leo.chat();
+  check('the chat says that the pigeon is out', await leo.sees(/In volo con una cartolina/));
+  await leo.shot('away-phone');
+  sql(`UPDATE postcards SET arrives_at = NOW() - INTERVAL '1 second' WHERE landed_at IS NULL`);
+  check('and that it is back', await leo.page.getByText(/In volo con una cartolina/).last().waitFor({ state: 'detached', timeout: 45000 }).then(() => true, () => false));
+
+  await leo.go('/settings/data');
+  await leo.page.getByRole('button', { name: /^Elimina account/ }).last().click();
+  await leo.page.getByRole('button', { name: 'Continua' }).last().click();
+  const last = leo.page.getByRole('button', { name: 'Elimina definitivamente' });
+  await last.waitFor();
+  await leo.page.waitForTimeout(500);
+  await leo.shot('dialog-phone');
+  check('long words stay inside their button', await last.evaluate((e) => {
+    const box = e.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    const words = range.getBoundingClientRect();
+    return words.left >= box.left && words.right <= box.right;
+  }));
 });
 
 // --- 3000 messages --------------------------------------------------------------------------------------------------------------
@@ -611,6 +655,12 @@ await part('back', async (enter) => {
     await page.locator(id(`chat-${chatId}`)).click();
     await page.waitForSelector(INPUT);
     await page.waitForTimeout(700);
+
+    await page.click(id('open-panel'));
+    await page.waitForSelector(id('panel'));
+    await page.waitForTimeout(300);
+    await back(ada);
+    check(`${name}: Back closes the emoji panel`, await page.locator(id('panel')).count() === 0 && await inChat(), await at(ada));
 
     await page.click(id('chat-menu'));
     await page.waitForTimeout(400);

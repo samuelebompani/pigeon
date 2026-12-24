@@ -25,7 +25,7 @@ import { emitMessageNew, emitMessageUpdated } from './events';
 import { extractFirstUrl, fetchLinkPreview } from './link-preview';
 import { notifyNewMessage } from './notifications';
 import { insertPostcard, parsePostcard } from './postcards';
-import { emitProgress, onUserMessage } from './progress';
+import { onUserMessage, publishActivity, type ActivityResult } from './progress';
 import { recordHit, withinLimit } from './ratelimit';
 
 export type SendInput = {
@@ -82,6 +82,12 @@ export async function insertUserMessage(client: pg.PoolClient, chat: ChatRow, us
   );
   if (!rows[0]) throw notFound('chat.not_found');
   return rows[0].id;
+}
+
+/** The people an event is about. Their ids are stored too, so that a deleted account can be taken out of the text. */
+export function peopleIn(people: Array<{ id: number; username: string; display_name: string | null }>) {
+  const targets = people.map((person) => ({ id: person.id, name: displayNameOf(person) }));
+  return { targetName: targets.map((target) => target.name).join(', '), targets };
 }
 
 export async function insertSystemMessage(client: pg.PoolClient, chatId: number, event: SystemEvent): Promise<number> {
@@ -178,6 +184,7 @@ export async function sendMessage(user: UserRow, { chat, partner }: ChatAccess, 
   consumeMessageLimits(user);
 
   let mediaKind: 'image' | 'video' | 'file' = 'image';
+  let flight = null as ActivityResult | null;
   const { id, created } = await insertOnce(user, chat, input.clientId, async (client) => {
     if (chat.status === 'pending') {
       const { rowCount } = await client.query(
@@ -221,14 +228,15 @@ export async function sendMessage(user: UserRow, { chat, partner }: ChatAccess, 
         messageId, input.poll.question, JSON.stringify(input.poll.options), input.poll.multiple ?? false,
       ]);
     }
-    if (postcard) await insertPostcard(client, messageId, postcard);
+    if (postcard) flight = await insertPostcard(client, messageId, postcard);
     return messageId;
   });
 
   const message = await loadOwn(id, user.id);
   if (created) {
-    if (postcard) runInBackground('away', emitProgress(chat.id));
     await announce(user, chat, message, { preview: kind === 'text' || kind === 'media' });
+    // Always told: the nest is empty now, errand or not.
+    if (flight) runInBackground('away', publishActivity({ ...flight, changed: true }));
     runInBackground('progress', onUserMessage(chat.id, user.id, kind === 'media' ? mediaKind : kind));
   }
   return { message, created };
@@ -278,12 +286,37 @@ export function runInBackground(label: string, work: Promise<unknown>): void {
   work.catch((err) => console.warn(`[${label}] failed:`, (err as Error).message));
 }
 
+// Cards are a nicety: a few pages at a time, and under a flood of links the rest go without.
+const PREVIEWS_AT_ONCE = 4;
+const PREVIEWS_WAITING = 100;
+let previewsRunning = 0;
+const previewQueue: Array<() => Promise<void>> = [];
+
+function runPreview(work: () => Promise<void>): void {
+  if (previewsRunning >= PREVIEWS_AT_ONCE) {
+    if (previewQueue.length < PREVIEWS_WAITING) previewQueue.push(work);
+    return;
+  }
+  previewsRunning += 1;
+  runInBackground('link-preview', work().finally(() => {
+    previewsRunning -= 1;
+    const next = previewQueue.shift();
+    if (next) runPreview(next);
+  }));
+}
+
+let fetchPreview = fetchLinkPreview;
+/** Tests replace the network call. */
+export function setPreviewFetcher(fetcher: typeof fetchLinkPreview): void {
+  fetchPreview = fetcher;
+}
+
 /** Fetches the OpenGraph card of the first URL in a message, then broadcasts the update. */
 export function queueLinkPreview(chat: ChatRow, messageId: number, content: string): void {
   const url = extractFirstUrl(content);
   if (!url) return;
-  runInBackground('link-preview', (async () => {
-    const preview = await fetchLinkPreview(url);
+  runPreview(async () => {
+    const preview = await fetchPreview(url);
     if (!preview) return;
     // The text may have been edited while the page was loading.
     const { rowCount } = await exec(
@@ -292,5 +325,5 @@ export function queueLinkPreview(chat: ChatRow, messageId: number, content: stri
       [JSON.stringify(preview), messageId, content],
     );
     if (rowCount) await emitMessageUpdated(chat, messageId);
-  })());
+  });
 }

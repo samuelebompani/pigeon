@@ -1,7 +1,7 @@
 import fs, { type FileHandle } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
-import type { Hono } from 'hono';
+import type { Hono, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { AVATAR_MAX_BYTES, FILE_MAX_BYTES, IMAGE_MAX_BYTES, THUMB_MAX_BYTES, VIDEO_MAX_BYTES } from '@pigeon/shared';
 import type { AppEnv } from './auth';
@@ -128,10 +128,10 @@ async function receive(kind: UploadKind, userId: number, source: Readable, bound
     }
     const name = safeFileName(file.fileName);
     const row = await one<MediaRow>(
-      `INSERT INTO media (user_id, kind, mime, size_bytes, duration_ms, storage_key, width, height, file_name, thumb_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+      `INSERT INTO media (user_id, kind, mime, size_bytes, duration_ms, storage_key, width, height, file_name, thumb_key, thumb_bytes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
       [userId, kind, mime, file.size, kind === 'video' ? durationMs : 0, file.key, width || null, height || null,
-        kind === 'file' ? (name ?? 'file') : name, hasThumb ? thumb.key : null],
+        kind === 'file' ? (name ?? 'file') : name, hasThumb ? thumb.key : null, hasThumb ? thumb.size : 0],
     );
     return row as MediaRow;
   } catch (err) {
@@ -174,8 +174,22 @@ export function registerMediaRoutes(api: Hono<AppEnv>): void {
     }
   });
 
+  const voiceMax = config.voiceMaxBytes + FORM_OVERHEAD;
+  // Before anything is read: voice notes are held in memory, so only a few at a time may be on their way.
+  const voiceGate: MiddlewareHandler<AppEnv> = async (c, next) => {
+    const user = c.get('user');
+    if (!withinLimit(`voice:${user.id}`, 60, 3600_000)) throw tooMany('common.rate_limited');
+    recordHit(`voice:${user.id}`);
+    const announced = Number(c.req.header('content-length') ?? voiceMax);
+    const release = await reserveUpload(user.id, Math.min(announced || voiceMax, voiceMax));
+    try {
+      await next();
+    } finally {
+      release();
+    }
+  };
   const voiceLimit = bodyLimit({
-    maxSize: config.voiceMaxBytes + FORM_OVERHEAD,
+    maxSize: voiceMax,
     onError: (c) => {
       c.header('connection', 'close'); // see drain()
       throw badRequest('chat.voice_too_large');
@@ -183,9 +197,8 @@ export function registerMediaRoutes(api: Hono<AppEnv>): void {
   });
 
   // Voice notes are small, so they can be read in one go.
-  api.post('/api/media/voice', voiceLimit, async (c) => {
+  api.post('/api/media/voice', voiceGate, voiceLimit, async (c) => {
     const user = c.get('user');
-    if (!withinLimit(`voice:${user.id}`, 60, 3600_000)) throw tooMany('common.rate_limited');
     const form = await c.req.parseBody().catch(() => { throw badRequest('chat.voice_invalid'); });
     const file = form['file'];
     if (!file || typeof file === 'string') throw badRequest('chat.voice_invalid');
@@ -197,21 +210,15 @@ export function registerMediaRoutes(api: Hono<AppEnv>): void {
     if (!Number.isFinite(durationMs) || durationMs < 300 || durationMs > VOICE_MAX_DURATION_MS) {
       throw badRequest('chat.voice_invalid');
     }
-    recordHit(`voice:${user.id}`);
-    const release = await reserveUpload(user.id, file.size);
-    try {
-      const data = Buffer.from(await file.arrayBuffer());
-      const storageKey = newStorageKey();
-      await saveMediaFile(storageKey, data);
-      const row = await one<{ id: number }>(
-        `INSERT INTO media (user_id, kind, mime, size_bytes, duration_ms, storage_key)
-         VALUES ($1, 'voice', $2, $3, $4, $5) RETURNING id`,
-        [user.id, mime, data.length, durationMs, storageKey],
-      );
-      return c.json({ media: { id: (row as { id: number }).id, durationMs, mime } }, 201);
-    } finally {
-      release();
-    }
+    const data = Buffer.from(await file.arrayBuffer());
+    const storageKey = newStorageKey();
+    await saveMediaFile(storageKey, data);
+    const row = await one<{ id: number }>(
+      `INSERT INTO media (user_id, kind, mime, size_bytes, duration_ms, storage_key)
+       VALUES ($1, 'voice', $2, $3, $4, $5) RETURNING id`,
+      [user.id, mime, data.length, durationMs, storageKey],
+    );
+    return c.json({ media: { id: (row as { id: number }).id, durationMs, mime } }, 201);
   });
 
   // No session here: the signature says who the link was made for.

@@ -36,5 +36,12 @@ export function groupChats(chats: readonly SecretChatView[]): Array<{ group: Gro
     .filter((entry) => entry.chats.length > 0);
 }
 
+/** Waiting for them, but the key that came back is one nobody honest would send: it will never open. */
+export const isRefused = (chat: Pick<SecretChatView, 'status' | 'keysChanged'>): boolean => chat.status === 'outgoing' && chat.keysChanged;
+
+/** Whether blocking this person destroys letters: any chat that is not closed, on this device or another. */
+export const hasLetters = (chats: ReadonlyArray<Pick<SecretChatView, 'status' | 'partner'>>, personId: number | undefined): boolean =>
+  chats.some((chat) => chat.partner.id === personId && isLive(chat.status));
+
 /** A chat that stands in the way of a new one with the same person. */
 export const isLive = (status: SecretChatStatus): boolean => status !== 'closed';

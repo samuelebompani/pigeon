@@ -40,17 +40,8 @@ jobs:
             echo "::error::Set VPS_HOST, VPS_USER and VPS_SSH_KEY in repository Settings → Secrets and variables → Actions"
             exit 1
           fi
-          PORT="${VPS_PORT:-22}"
           install -m 700 -d ~/.ssh
           printf '%s\n' "${VPS_SSH_KEY}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          SSH_OPTS="-i $HOME/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=accept-new"
-          # Extract, build and restart under a server-side flock so a manual deploy
-          # running at the same time waits instead of colliding on container names.
-          tar --exclude-vcs \
-              --exclude='./node_modules' --exclude='*/node_modules' \
-              --exclude='*/dist' --exclude='./.expo' --exclude='*/.expo' \
-              --exclude='./.env' --exclude='./apps/server/.env' --exclude='./apps/mobile/.env' \
-              --exclude='*.log' \
-              -czf - . | ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
-            "mkdir -p /opt/pigeon && flock /tmp/pigeon-deploy.lock bash -c 'rm -rf /opt/pigeon/.incoming && mkdir /opt/pigeon/.incoming && tar -xzf - -C /opt/pigeon/.incoming && bash /opt/pigeon/.incoming/deploy/install.sh /opt/pigeon'"
+          # The upgrade runs in the background on the server: cancelling this job does not stop it.
+          SSH_KEY="$HOME/.ssh/deploy_key" SSH_PORT="${VPS_PORT:-22}" bash deploy/deploy.sh "${VPS_USER}@${VPS_HOST}"

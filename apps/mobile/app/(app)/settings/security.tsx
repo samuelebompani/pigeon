@@ -77,8 +77,13 @@ export default function SecurityScreen() {
     }
   };
   const revoke = async (session: SessionInfo) => {
-    if (await dialog.confirm({ title: t('settings.devices.revokeTitle', { device: deviceLabel(session.userAgent) }), body: t('settings.devices.revokeBody'), confirmLabel: t('auth.logout'), danger: true })) {
+    if (await dialog.confirm({ title: t('settings.devices.revokeTitle', { device: deviceLabel(session.userAgent) }), body: t('settings.devices.revokeBody'), confirmLabel: t('settings.devices.revokeOk'), danger: true })) {
       if (await run('revoke', () => account.revokeSession(session.id), t('settings.devices.revoked'))) void load();
+    }
+  };
+  const revokeOthers = async () => {
+    if (await dialog.confirm({ title: t('secret.othersTitle'), body: t('secret.othersBody'), confirmLabel: t('auth.logout'), danger: true })) {
+      if (await run('others', account.revokeOthers, t('settings.devices.revoked'))) void load();
     }
   };
   if (!me) return null;
@@ -118,7 +123,7 @@ export default function SecurityScreen() {
       {sessions && sessions.length > 1 ? (
         <Button
           title={t('profile.sessionsRevokeOthers')} variant="secondary" fullWidth loading={busy === 'others'}
-          onPress={() => void run('others', account.revokeOthers, t('settings.devices.revoked')).then((ok) => (ok ? load() : undefined))}
+          onPress={() => void revokeOthers()}
         />
       ) : null}
       <Sheet

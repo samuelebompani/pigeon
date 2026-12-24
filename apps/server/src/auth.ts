@@ -1,12 +1,16 @@
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
 import { argon2id, argon2Verify } from 'hash-wasm';
+import type pg from 'pg';
 import { config } from './config';
 import { exec, one, toIso, toIsoRequired, tx } from './db';
 import { unauthorized } from './errors';
 import {
   AVATAR_COLORS,
   AVATAR_IDS,
+  LEGACY_LEGAL_VERSION,
   LEGAL_VERSION,
   LOCALES,
   normalizeAvatarId,
@@ -37,17 +41,89 @@ const ARGON2_ITERATIONS = 4;
 const ARGON2_PARALLELISM = 2;
 const ARGON2_HASH_LENGTH = 32;
 
-// Argon2 holds the thread for a moment. One at a time, with a breath in between, so a burst of logins
-// slows down the logins and not everybody's chats.
-let hashing: Promise<unknown> = Promise.resolve();
-function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
-  const next = hashing.then(() => new Promise((resolve) => setImmediate(resolve))).then(work);
-  hashing = next.catch(() => undefined);
+// Argon2 keeps a processor busy for a moment, so it runs in a thread of its own, one password at a time:
+// a burst of logins slows down the logins and not everybody's chats.
+const argon2 = { argon2id, argon2Verify };
+type Argon2Job = { id: number; name: keyof typeof argon2; options: object };
+type Argon2Answer = { id: number; value?: unknown; error?: string };
+
+// Kept as text because the server ships as one bundled file; the library is found next to it, in node_modules.
+const ARGON2_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const argon2 = require(workerData);
+let queue = Promise.resolve();
+parentPort.on('message', ({ id, name, options }) => {
+  queue = queue.then(() => argon2[name](options)).then(
+    (value) => parentPort.postMessage({ id, value }),
+    (err) => parentPort.postMessage({ id, error: String(err && err.message) }),
+  );
+});`;
+
+type Waiting = { job: Argon2Job; resolve: (value: unknown) => void; reject: (err: Error) => void };
+const waiting = new Map<number, Waiting>();
+let argon2Worker: Worker | null = null;
+let argon2Broken = false;
+let lastJob = 0;
+
+// Only if the thread cannot run: one at a time here too, with a breath in between.
+let hashingHere: Promise<unknown> = Promise.resolve();
+function hashHere({ name, options }: Argon2Job): Promise<unknown> {
+  const next = hashingHere
+    .then(() => new Promise((resolve) => setImmediate(resolve)))
+    .then(() => (argon2[name] as (options: object) => Promise<unknown>)(options));
+  hashingHere = next.catch(() => undefined);
   return next;
 }
 
+function startArgon2Worker(): Worker {
+  const library = createRequire(process.argv[1] ?? `${process.cwd()}/`).resolve('hash-wasm');
+  const worker = new Worker(ARGON2_WORKER, { eval: true, execArgv: [], workerData: library });
+  worker.on('message', ({ id, value, error }: Argon2Answer) => {
+    const entry = waiting.get(id);
+    waiting.delete(id);
+    if (waiting.size === 0) worker.unref(); // an idle thread must not keep the process alive
+    if (error === undefined) entry?.resolve(value);
+    else entry?.reject(new Error(error));
+  });
+  const failed = (reason: unknown) => {
+    if (argon2Worker !== worker) return;
+    argon2Worker = null;
+    argon2Broken = true;
+    console.warn('[auth] password thread stopped, using the main one:', reason);
+    const left = [...waiting.values()];
+    waiting.clear();
+    for (const { job, resolve, reject } of left) hashHere(job).then(resolve, reject);
+  };
+  worker.on('error', (err) => failed((err as Error).message));
+  worker.on('exit', (code) => failed(`exit ${code}`));
+  return worker;
+}
+
+async function runArgon2<K extends keyof typeof argon2>(name: K, options: Parameters<(typeof argon2)[K]>[0]): Promise<unknown> {
+  lastJob += 1;
+  const job: Argon2Job = { id: lastJob, name, options };
+  if (!argon2Worker && !argon2Broken) {
+    try {
+      argon2Worker = startArgon2Worker();
+    } catch (err) {
+      argon2Broken = true;
+      console.warn('[auth] no password thread, using the main one:', (err as Error).message);
+    }
+  }
+  const worker = argon2Worker;
+  if (!worker) return hashHere(job);
+  return new Promise((resolve, reject) => {
+    waiting.set(job.id, { job, resolve, reject });
+    worker.ref();
+    worker.postMessage(job);
+  });
+}
+
+/** Tests check that passwords really leave the main thread. */
+export const passwordThreadRunning = (): boolean => argon2Worker !== null;
+
 export async function hashPassword(password: string): Promise<string> {
-  const encoded = await oneAtATime(() => argon2id({
+  const encoded = await runArgon2('argon2id', {
     password,
     salt: crypto.randomBytes(16),
     iterations: ARGON2_ITERATIONS,
@@ -55,7 +131,7 @@ export async function hashPassword(password: string): Promise<string> {
     memorySize: ARGON2_MEMORY,
     hashLength: ARGON2_HASH_LENGTH,
     outputType: 'encoded',
-  }));
+  });
   return String(encoded);
 }
 
@@ -70,7 +146,7 @@ export function passwordNeedsRehash(stored: string): boolean {
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   if (stored.startsWith('$argon2')) {
     try {
-      return await oneAtATime(() => argon2Verify({ password, hash: stored }));
+      return (await runArgon2('argon2Verify', { password, hash: stored })) === true;
     } catch {
       return false;
     }
@@ -146,9 +222,13 @@ export async function issueRefreshToken(userId: number, userAgent: string): Prom
   return { token, sessionId: (row as { id: number }).id };
 }
 
-/** How long the token replaced by a refresh still works: phones lose answers all the time. */
+/**
+ * Phones lose answers all the time, so the token replaced by a refresh works until a minute after the app
+ * shows that it got the new ones (two refreshes may be on their way together). A refresh sets last_used_at
+ * and rotated_at to the same instant; the first use of the new tokens moves last_used_at on: see sessionIsActive().
+ */
 const REFRESH_GRACE_S = 60;
-const IN_GRACE = `rotated_at > NOW() - INTERVAL '${REFRESH_GRACE_S} seconds'`;
+const IN_GRACE = `(last_used_at = rotated_at OR last_used_at > NOW() - INTERVAL '${REFRESH_GRACE_S} seconds')`;
 
 /**
  * Always the same successor for the same token, and not computable without the server's secret.
@@ -173,7 +253,7 @@ export async function rotateRefreshToken(
       RETURNING id, user_id`,
     [sha256(refreshToken), userAgent.slice(0, 255), expiresAt, hash],
   )
-    // Already rotated a moment ago: repeat the answer. Changes nothing, so the window never grows.
+    // Already rotated, but the answer may be lost: repeat it. Changes nothing, so the window never grows.
     ?? await one<{ id: number; user_id: number }>(
       `SELECT id, user_id FROM refresh_tokens
         WHERE previous_hash = $1 AND token_hash = $2 AND expires_at > NOW() AND ${IN_GRACE}`,
@@ -191,8 +271,66 @@ export async function revokeRefreshToken(token: string): Promise<{ userId: numbe
   return row ? { userId: row.user_id, sessionId: row.id } : null;
 }
 
-export async function revokeAllRefreshTokens(userId: number): Promise<void> {
-  await exec('DELETE FROM refresh_tokens WHERE user_id = $1', [userId]);
+/**
+ * Ends sessions on purpose: a device signed out from afar, a new password, a deleted account. Their tokens are
+ * remembered as revoked, so a device that shows up later deletes its messages. One that merely ran out keeps them.
+ */
+export async function endSessions(
+  db: Pick<pg.ClientBase, 'query'>,
+  userId: number,
+  which: { only?: number; except?: number | null } = {},
+): Promise<number> {
+  const { rows } = await db.query<{ n: number }>(
+    `WITH gone AS (
+       DELETE FROM refresh_tokens
+        WHERE user_id = $1 AND ($2::bigint IS NULL OR id = $2) AND ($3::bigint IS NULL OR id <> $3)
+        RETURNING token_hash, previous_hash
+     ), noted AS (
+       INSERT INTO revoked_sessions (token_hash)
+       SELECT DISTINCT t.hash FROM gone, unnest(ARRAY[token_hash, previous_hash]) AS t(hash) WHERE t.hash IS NOT NULL
+       ON CONFLICT DO NOTHING
+     )
+     SELECT COUNT(*)::int AS n FROM gone`,
+    [userId, which.only ?? null, which.except ?? null],
+  );
+  return rows[0].n;
+}
+
+/** Whether this token belonged to a session that somebody ended on purpose. */
+export async function wasRevoked(token: string): Promise<boolean> {
+  return (await one('SELECT 1 FROM revoked_sessions WHERE token_hash = $1', [sha256(token)])) !== null;
+}
+
+/**
+ * New password: every other session ends and every old token stops working. The caller's session stays the
+ * same one with a new token, because sealed letters and notifications are tied to it.
+ */
+export async function changePassword(
+  userId: number,
+  passwordHash: string,
+  sessionId: number | null,
+  userAgent: string,
+): Promise<{ user: UserRow; token: string; sessionId: number }> {
+  const token = crypto.randomBytes(48).toString('base64url');
+  const expiresAt = new Date(Date.now() + config.refreshTokenTtlDays * 86400_000);
+  const { user, kept } = await tx(async (client) => {
+    const { rows: [updated] } = await client.query<UserRow>(
+      'UPDATE users SET password_hash = $1, session_epoch = session_epoch + 1 WHERE id = $2 RETURNING *',
+      [passwordHash, userId],
+    );
+    if (!updated) throw unauthorized('auth.session_expired');
+    await endSessions(client, userId, { except: sessionId });
+    const { rowCount } = await client.query(
+      `UPDATE refresh_tokens
+          SET token_hash = $1, user_agent = $2, expires_at = $3, last_used_at = NOW(), previous_hash = NULL, rotated_at = NULL
+        WHERE id = $4 AND user_id = $5`,
+      [sha256(token), userAgent.slice(0, 255), expiresAt, sessionId, userId],
+    );
+    return { user: updated, kept: rowCount === 1 };
+  });
+  if (kept) return { user, token, sessionId: sessionId as number };
+  // An old token without a session, or one signed out in the meantime.
+  return { user, ...(await issueRefreshToken(userId, userAgent)) };
 }
 
 // --- Recovery codes ---------------------------------------------------------
@@ -294,7 +432,7 @@ export async function recoverAccountWithCode(
         RETURNING *`,
       [newPasswordHash, user.id],
     );
-    await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [user.id]);
+    await endSessions(client, user.id);
     return updated.rows[0] ?? null;
   });
 }
@@ -389,7 +527,7 @@ export async function recoverAccountWithEmailCode(
         RETURNING *`,
       [newPasswordHash, user.id],
     );
-    await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [user.id]);
+    await endSessions(client, user.id);
     return updated.rows[0] ?? null;
   });
 }
@@ -420,7 +558,11 @@ export type UserRow = {
   theme: ThemePreference;
 };
 
-export function userToMe(row: UserRow): MeV2 {
+/** Version 1 apps can only show the old text, so for them having accepted that one is enough. */
+export const hasAcceptedTerms = (row: Pick<UserRow, 'terms_version'>, v2: boolean): boolean =>
+  row.terms_version === LEGAL_VERSION || (!v2 && row.terms_version === LEGACY_LEGAL_VERSION);
+
+export function userToMe(row: UserRow, v2: boolean): MeV2 {
   return {
     id: row.id,
     username: row.username,
@@ -436,7 +578,7 @@ export function userToMe(row: UserRow): MeV2 {
     createdAt: toIsoRequired(row.created_at),
     termsVersion: row.terms_version ?? null,
     termsAcceptedAt: toIso(row.terms_accepted_at),
-    needsTermsAcceptance: row.terms_version !== LEGAL_VERSION,
+    needsTermsAcceptance: !hasAcceptedTerms(row, v2),
     displayName: row.display_name,
     bio: row.bio,
     theme: row.theme,
@@ -515,11 +657,14 @@ export function bearerToken(header: string | undefined | null): string | null {
   return match ? match[1].trim() : null;
 }
 
-export async function sessionIsActive(userId: number, sessionId: number): Promise<boolean> {
-  const row = await one<{ id: number }>(
-    'SELECT id FROM refresh_tokens WHERE id = $1 AND user_id = $2 AND expires_at > NOW()',
-    [sessionId, userId],
+/** `issuedAt` (the token's iat): a token from after the last refresh proves that its answer arrived. */
+export async function sessionIsActive(userId: number, sessionId: number, issuedAt?: number): Promise<boolean> {
+  const row = await one<{ arrived: boolean | null }>(
+    `SELECT last_used_at = rotated_at AND $3::bigint >= FLOOR(EXTRACT(EPOCH FROM rotated_at)) AS arrived
+       FROM refresh_tokens WHERE id = $1 AND user_id = $2 AND expires_at > NOW()`,
+    [sessionId, userId, issuedAt ?? null],
   );
+  if (row?.arrived) await exec('UPDATE refresh_tokens SET last_used_at = NOW() WHERE id = $1 AND last_used_at = rotated_at', [sessionId]);
   return Boolean(row);
 }
 
@@ -531,7 +676,7 @@ export async function resolveAccessToken(token: string): Promise<{ user: UserRow
   if (payload.sid !== undefined) {
     // Tokens are tied to a refresh-token session: revoking/logging out that
     // session invalidates its access token immediately, not just at expiry.
-    if (!(await sessionIsActive(user.id, payload.sid))) throw unauthorized('auth.session_expired');
+    if (!(await sessionIsActive(user.id, payload.sid, payload.iat))) throw unauthorized('auth.session_expired');
   }
   return { user, sessionId: payload.sid ?? null };
 }

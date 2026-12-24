@@ -21,7 +21,7 @@ export async function reserveUpload(userId: number, bytes: number): Promise<() =
   try {
     const [free, used] = await Promise.all([
       freeDiskBytes(),
-      one<{ bytes: number }>('SELECT COALESCE(SUM(size_bytes), 0)::bigint AS bytes FROM media WHERE user_id = $1', [userId]),
+      one<{ bytes: number }>('SELECT COALESCE(SUM(size_bytes::bigint + thumb_bytes), 0)::bigint AS bytes FROM media WHERE user_id = $1', [userId]),
     ]);
     const everybody = [...inFlight.values()].flat().reduce((sum, n) => sum + n, 0);
     if (free - everybody < config.mediaMinFreeBytes) throw new ApiError(507, 'media.disk_full');

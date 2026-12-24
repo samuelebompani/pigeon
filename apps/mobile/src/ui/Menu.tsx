@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { useBackCloses } from './back';
+import { closedKeyboard } from './hardware-back';
 import type { IconName } from './Button';
 import { useWide } from './hooks';
 import { Press } from './Press';
@@ -84,7 +85,7 @@ export function Menu({ visible, onClose, items, title, header, anchor }: MenuPro
   const left = Math.max(12, Math.min(anchor.x, window.width - width - 12));
   const top = Math.max(12, Math.min(anchor.y, window.height - estimate - 12));
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
+    <Modal visible transparent animationType="none" onRequestClose={() => { if (!closedKeyboard()) onClose(); }}>
       <Animated.View
         onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
         style={[styles.popover, shadow.md, { left, top, opacity: progress, backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.md }]}

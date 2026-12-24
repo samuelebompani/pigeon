@@ -1,5 +1,4 @@
-import type { UserRow } from './auth';
-import { displayNameOf } from './auth';
+import { endSessions, type UserRow } from './auth';
 import { query, tx } from './db';
 import { emitToChat } from './events';
 import { lockGroup, passOwnership } from './group-service';
@@ -50,9 +49,13 @@ export async function deleteAccount(user: UserRow): Promise<void> {
       [user.id, remaining],
     );
     await client.query(
-      `UPDATE messages SET system_event = jsonb_set(system_event, '{targetName}', '"—"')
-        WHERE chat_id = ANY($2::int[]) AND author_kind = 'system' AND system_event->>'targetName' = $1`,
-      [displayNameOf(user), remaining],
+      `UPDATE messages m SET system_event = m.system_event || (
+          SELECT jsonb_build_object('targets', jsonb_agg(t.person ORDER BY t.place), 'targetName', string_agg(t.person->>'name', ', ' ORDER BY t.place))
+            FROM (SELECT CASE WHEN p.person->>'id' = $1::text THEN jsonb_set(p.person, '{name}', '"—"') ELSE p.person END AS person, p.place
+                    FROM jsonb_array_elements(m.system_event->'targets') WITH ORDINALITY AS p(person, place)) t)
+        WHERE m.chat_id = ANY($2::int[]) AND m.author_kind = 'system'
+          AND m.system_event->'targets' @> jsonb_build_array(jsonb_build_object('id', $1::text::int))`,
+      [user.id, remaining],
     );
     // A photo somebody else forwarded is part of their message now: hand the file over.
     await client.query(
@@ -69,6 +72,13 @@ export async function deleteAccount(user: UserRow): Promise<void> {
       'SELECT storage_key, thumb_key FROM media WHERE user_id = $1',
       [user.id],
     );
+    // The registry outlives the chats, but the names people gave in there do not.
+    await client.query(
+      `UPDATE pigeon_registry SET name = 'Piccione', updated_at = NOW()
+        WHERE id IN (SELECT p.registry_id FROM pigeons p WHERE p.chat_id = ANY($1::int[]))`,
+      [pairs.rows.map((pair) => pair.id)],
+    );
+    await endSessions(client, user.id);
     await client.query('DELETE FROM users WHERE id = $1', [user.id]);
     return { pairs: pairs.rows, groups: remaining, files: files.rows };
   });

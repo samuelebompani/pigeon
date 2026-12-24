@@ -19,13 +19,25 @@ export function useKeys(active: boolean, press: (key: string, down: boolean) => 
   latest.current = press;
   useEffect(() => {
     if (!active || Platform.OS !== 'web') return undefined;
+    const held = new Set<string>();
     const on = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (latest.current(event.key, event.type === 'keydown') && event.cancelable) event.preventDefault();
+      const down = event.type === 'keydown';
+      if (down ? event.ctrlKey || event.metaKey || event.altKey : !held.delete(event.key)) return;
+      if (down) held.add(event.key);
+      if (latest.current(event.key, down) && event.cancelable) event.preventDefault();
+    };
+    // A pause or another window never tells that a key came up: without this the pigeon would run on by itself.
+    const release = () => {
+      const keys = [...held];
+      held.clear();
+      for (const key of keys) latest.current(key, false);
     };
     window.addEventListener('keydown', on);
     window.addEventListener('keyup', on);
+    window.addEventListener('blur', release);
     return () => {
+      release();
+      window.removeEventListener('blur', release);
       window.removeEventListener('keydown', on);
       window.removeEventListener('keyup', on);
     };

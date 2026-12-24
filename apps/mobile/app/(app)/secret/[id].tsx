@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, BackHandler, FlatList, Platform, ScrollView, View } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, ScrollView, View } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -14,8 +14,8 @@ import { SecretComposer } from '../../../src/secret-ui/Composer';
 import { Letter } from '../../../src/secret-ui/Letters';
 import { Airmail, Envelope, Facts, ProblemBanner, TrustBadge, usePaper, type EnvelopeMood } from '../../../src/secret-ui/Parts';
 import { SafetySheet } from '../../../src/secret-ui/SafetySheet';
-import { renamedNames, safeIso, trustOf } from '../../../src/secret-ui/view';
-import { Button, Header, IconButton, KeyboardArea, makeStyles, Press, Screen, Txt, useDialog, useTheme, UserAvatar } from '../../../src/ui';
+import { isRefused, renamedNames, safeIso, trustOf } from '../../../src/secret-ui/view';
+import { Button, Header, IconButton, KeyboardArea, makeStyles, Press, Screen, Txt, useDialog, useTheme, UserAvatar, onHardwareBack } from '../../../src/ui';
 
 export default function SecretChat() {
   const chatId = Number(useLocalSearchParams<{ id: string }>().id);
@@ -65,8 +65,7 @@ export default function SecretChat() {
   // Android's own back button does the same as the arrow.
   useEffect(() => {
     if (!focused || Platform.OS !== 'android') return undefined;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { leave(); return true; });
-    return () => sub.remove();
+    return onHardwareBack(leave);
   }, [focused, leave]);
   const startNew = () => partner && router.replace(`/secret/new?username=${encodeURIComponent(partner.username)}` as never);
   const close = async (then: () => void) => {
@@ -90,6 +89,12 @@ export default function SecretChat() {
           <Button title={t('secret.decline')} variant="secondary" size="lg" loading={busy === 'decline'} disabled={busy !== null} onPress={refuse} />
           <Button title={t('secret.accept')} icon="mail-open" size="lg" loading={busy === 'accept'} disabled={busy !== null} onPress={() => void run('accept', () => manager.accept(chatId))} />
         </View>
+      </State>
+    );
+  } else if (isRefused(chat)) {
+    body = (
+      <State mood="broken" title={t('secret.refusedTitle')} body={t('secret.refusedBody', { name })} error={error}>
+        <Button title={t('secret.closeAndNew')} variant="danger" loading={busy === 'close'} onPress={() => void close(startNew)} />
       </State>
     );
   } else if (chat.status === 'outgoing') {

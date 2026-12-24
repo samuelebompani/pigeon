@@ -134,7 +134,7 @@ export class Outbox {
   async retry(clientId: string): Promise<void> {
     const entry = this.find(clientId);
     if (!entry || entry.state !== 'failed') return;
-    await this.patch(entry, { state: 'sending', errorCode: null, attempts: 0 });
+    await this.patch(entry, { state: 'sending', errorCode: null, attempts: 0, busy: 0, reuploaded: false });
     this.kick();
   }
 
@@ -208,8 +208,9 @@ export class Outbox {
       if (error.status === 401) return false; // the session decides what happens next
       const attempts = entry.attempts + 1;
       const offline = error.status === 0;
-      if (error.retryable && (offline || attempts < MAX_BUSY_ATTEMPTS)) {
-        await this.patch(entry, { attempts }, false);
+      const busy = (entry.busy ?? 0) + (offline ? 0 : 1);
+      if (error.retryable && (offline || busy < MAX_BUSY_ATTEMPTS)) {
+        await this.patch(entry, { attempts, busy }, false);
         // Sent at once, nobody needs to know. Having to wait is when an unsaved message can be lost.
         if (this.find(clientId)?.unsaved && !this.warned) {
           this.warned = true;
@@ -219,8 +220,8 @@ export class Outbox {
         return false;
       }
       // The upload may have expired on the server: one more try from the file.
-      if (entry.attachment?.mediaId && error.status !== 409 && error.status !== 403 && entry.attempts === 0) {
-        await this.patch(entry, { attempts, attachment: { ...entry.attachment, mediaId: null } }, false);
+      if (entry.attachment?.mediaId && error.status !== 409 && error.status !== 403 && !entry.reuploaded) {
+        await this.patch(entry, { attempts, reuploaded: true, attachment: { ...entry.attachment, mediaId: null } }, false);
         return true;
       }
       // Refused for good. Show it as failed and let the next messages go.

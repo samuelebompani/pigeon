@@ -101,6 +101,17 @@ try {
     await shot(ada, 'e2e-feed');
     return `70→${after}, 80→${dragged}`;
   });
+  await step('feed and pet from the keyboard', async () => {
+    const { page } = leo;
+    sql(`UPDATE pigeons SET hunger=75, last_petted_at=NULL WHERE chat_id=${chatId}`);
+    await leo.open(`/nest/${chatId}`);
+    await page.getByTestId('nest-food').focus();
+    await page.keyboard.press('Enter');
+    await until(() => Number(sql(`SELECT hunger FROM pigeons WHERE chat_id=${chatId}`)), (v) => v < 75);
+    await page.getByTestId('nest-pigeon').focus();
+    await page.keyboard.press('Space');
+    await until(() => sql(`SELECT last_petted_at IS NOT NULL FROM pigeons WHERE chat_id=${chatId}`), (v) => v === 't');
+  });
   await step('dress: quick taps end in one look, locked things stay locked, the other browser follows', async () => {
     await ada.page.getByTestId('nest-dress').click();
     // In December the Christmas things come first, at any level.

@@ -110,8 +110,8 @@ export function IconButton({
 
 const styles = StyleSheet.create({
   base: { borderRadius: radius.full, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  content: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  label: { fontFamily: fonts.semibold, letterSpacing: 0.15 },
+  content: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  label: { flexShrink: 1, fontFamily: fonts.semibold, letterSpacing: 0.15 },
   icon: { alignItems: 'center', justifyContent: 'center' },
   dot: { position: 'absolute', top: 8, right: 8, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
 });

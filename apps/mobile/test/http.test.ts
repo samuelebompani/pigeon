@@ -62,6 +62,18 @@ test('a failed refresh signs out only when the server says so', async () => {
   assert.deepEqual(changes, [[null, 'expired']]);
 });
 
+test('a session ended from afar is told apart from one that ran out', async () => {
+  const changes: SessionChange[] = [];
+  const api = createApi({
+    baseUrl: '', onSession: (_s, change) => changes.push(change),
+    fetch: (async (url: string) => (String(url).endsWith('/refresh') ? json({ error: { code: 'auth.session_revoked', message: '' } }, 401) : dead())) as typeof fetch,
+  });
+  api.setSession(session(1));
+  await assert.rejects(api.request('/x'), (e: ApiRequestError) => e.status === 401 && !e.retryable);
+  assert.equal(api.getSession(), null);
+  assert.deepEqual(changes, ['revoked']);
+});
+
 test('a wrong password is not mistaken for a dead session', async () => {
   let refreshes = 0;
   const api = createApi({
@@ -138,4 +150,16 @@ test('uploads report progress, refresh once and rebuild the form', async () => {
   assert.equal(forms, 2);
   assert.equal(srv.seen.refreshes, 1);
   assert.deepEqual(progress, [0.5, 0.5]);
+});
+
+test('a request of one account is never sent again as another', async () => {
+  const sent: Array<string | undefined> = [];
+  const other = { ...session(9), user: { ...ME, id: 2 } as never };
+  const api = createApi({
+    baseUrl: '', onSession: () => undefined,
+    fetch: (async (_url: string, init?: RequestInit) => { sent.push(tokenOf(init)); api.setSession(other); return dead(); }) as typeof fetch,
+  });
+  api.setSession(session(1));
+  await assert.rejects(api.request('/api/chats/1/messages', { method: 'POST', body: {} }), { code: 'common.cancelled' });
+  assert.deepEqual(sent, ['a1']);
 });

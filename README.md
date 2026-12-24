@@ -313,7 +313,7 @@ ssh root@SERVER_IP 'nano /opt/pigeon/.env'   # DOMAIN=203.0.113.10.sslip.io  (no
 deploy/deploy.sh root@SERVER_IP
 ```
 
-It uploads the project via tar-over-SSH (never touching `/opt/pigeon/.env`), builds the new version while the old one keeps running, backs up the database and switches. `deploy/rollback.sh` on the server goes back. The first build takes a few minutes (it also builds the Expo web bundle). Open `https://<DOMAIN>` — Caddy obtains the certificate on the first request, so allow a few seconds.
+It uploads the project via tar-over-SSH (never touching `/opt/pigeon/.env`), builds the new version while the old one keeps running, backs up the database and switches. It runs in the background on the server, so a lost connection does not stop it, and a second deploy started meanwhile is refused. `deploy/rollback.sh` on the server goes back. The first build takes a few minutes (it also builds the Expo web bundle). Open `https://<DOMAIN>` — Caddy obtains the certificate on the first request, so allow a few seconds.
 
 **4. Optional: auto-deploy on every push (GitHub Actions)**
 
@@ -340,8 +340,11 @@ Then add these repository secrets (Settings → Secrets and variables → Action
 ```bash
 ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml ps'
 ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml logs -f server'
-# every deploy leaves a backup in /opt/pigeon/backups; to go back to the version before:
+# how the last deploy or rollback went (last line: RESULT):
+ssh root@SERVER_IP 'tail -n 40 /opt/pigeon/backups/logs/latest.log'
+# every deploy leaves a backup in /opt/pigeon/backups; to go back to the version before, or to version 1:
 ssh -t root@SERVER_IP 'bash /opt/pigeon/deploy/rollback.sh'
+ssh -t root@SERVER_IP 'bash /opt/pigeon/deploy/rollback.sh version-1'
 ```
 
 - The server `.env` (`/opt/pigeon/.env`) holds `DOMAIN`, `JWT_SECRET`, `DB_PASSWORD`, optionally `PIGEON_TICK_MS`, `CORS_ORIGINS` and `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` for recovery emails. It is never overwritten by deploys; keep a copy somewhere safe.
@@ -356,7 +359,7 @@ If you prefer to host the web app separately (e.g. on Netcup Webhosting while th
 ## Project structure
 
 ```
-deploy/                      setup-vps.sh (once), deploy.sh, install.sh and remote-deploy.sh (on the server), rollback.sh, Caddyfile
+deploy/                      setup-vps.sh (once), deploy.sh, run-detached.sh, install.sh and remote-deploy.sh (on the server), rollback.sh, Caddyfile
 docs/                        UPGRADE, DESIGN, APP_FOUNDATION
 packages/shared/src/         used by server AND app: constants, v2 types and level tables, pigeon rules, pigeon-voice, pip-style
 apps/server/src/             routes-*.ts (REST), *-service.ts (rules), realtime.ts and events.ts (WebSocket), push.ts,

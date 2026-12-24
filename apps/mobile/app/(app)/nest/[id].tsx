@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, BackHandler, Platform, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, Platform, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { normalisePigeonStyle, PIGEON_NAME_MAX, unlocksAtLevel, type DovecotePigeon } from '@pigeon/shared';
@@ -18,7 +18,7 @@ import { HungerBar } from '../../../src/components/HungerBar';
 import { useAway } from '../../../src/nest/useAway';
 import { useBusy, useStyleEditor } from '../../../src/nest/useNestActions';
 import { useRealtime } from '../../../src/realtime';
-import { Button, EmptyState, IconButton, makeStyles, Screen, Skeleton, Txt, useBackCloses, useDialog, useTheme, useToast } from '../../../src/ui';
+import { Button, EmptyState, IconButton, makeStyles, onHardwareBack, Screen, Skeleton, Txt, useBackCloses, useDialog, useTheme, useToast } from '../../../src/ui';
 import { NATIVE_DRIVER } from '../../../src/ui/hooks';
 
 export default function NestScreen() {
@@ -120,11 +120,7 @@ function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width
   useBackCloses(dressing && focused, closeWardrobe);
   useEffect(() => {
     if (Platform.OS === 'web' || !dressing || !focused) return undefined;
-    const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      closeWardrobe();
-      return true;
-    });
-    return () => back.remove();
+    return onHardwareBack(closeWardrobe);
   }, [dressing, focused, closeWardrobe]);
   const [sheet, setSheet] = useState<'dovecote' | 'level' | 'diary' | 'reveal' | null>(null);
   const [adopting, setAdopting] = useState<number | null>(null);

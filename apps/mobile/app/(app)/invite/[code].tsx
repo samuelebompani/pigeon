@@ -44,7 +44,7 @@ function GroupInvite({ code, onOpen }: { code: string; onOpen: (chatId: number) 
   }, [code]);
   useEffect(load, [load]);
   if (error) {
-    return <EmptyState art={<PipPoster pose="sad" size={140} />} title={errorText(error)} body={t('groups.invite.askNew')} action={{ title: t('common.retry'), onPress: load }} />;
+    return <EmptyState art={<PipPoster pose="sad" size={140} />} title={errorText(error)} body={(error as { code?: string }).code === 'group.invite_invalid' ? t('groups.invite.askNew') : undefined} action={{ title: t('common.retry'), onPress: load }} />;
   }
   if (!invite) return <SkeletonRows count={2} />;
   const chat = { kind: 'group' as const, partner: null, group: { title: invite.title, description: invite.description, avatarUrl: invite.avatarUrl, memberCount: invite.memberCount, myRole: 'member' as const, inviteCode: null } };

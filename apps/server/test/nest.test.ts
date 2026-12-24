@@ -373,6 +373,54 @@ test('while the pigeon is out the nest is empty for everybody', async () => {
   assert.equal((await act(b, chat, 'pet')).status, 200);
 });
 
+test('a swap waits for a pigeon that is out, and the reserved one can still be released', async () => {
+  const [chat, a, b] = await pigeonChat();
+  const id = await sendCard(chat, a);
+  assert.equal((await act(b, chat, 'request')).status, 200);
+  const before = (await nest(a, chat)).pigeon?.name;
+  fails(await act(a, chat, 'accept'), 409, 'pigeon.away');
+  const old = await api.request(`/api/chats/${chat}/pigeon`, {
+    method: 'POST', headers: { 'x-user': String(a), 'x-old': '1', 'content-type': 'application/json' }, body: JSON.stringify({ action: 'accept' }),
+  });
+  assert.equal(old.status, 409);
+  assert.equal((await nest(a, chat)).pigeon?.name, before);
+  assert.equal(await pigeons.releasePendingPigeon(chat), true, 'blocking still frees the reserved one');
+  assert.equal((await act(b, chat, 'request')).status, 200);
+  await arrive(id);
+  await postcards.runPostcardTick();
+  assert.equal((await act(a, chat, 'accept')).status, 200);
+});
+
+test('what a pigeon wore leaves with it', async () => {
+  const [chat, a, b] = await pigeonChat();
+  await db.exec("UPDATE pigeons SET color = 'nero', food = 'semi', accessories = 'crown' WHERE chat_id = $1", [chat]);
+  assert.equal((await act(a, chat, 'style', { style: { color: 'nero', food: 'semi', accessories: [] } })).status, 200);
+  assert.ok((await nest(a, chat)).progress?.kept.includes('crown'));
+  await adopt(chat, b, a);
+  assert.equal((await nest(a, chat)).progress?.kept.includes('crown'), false);
+  fails(await act(a, chat, 'style', { style: { color: 'nero', food: 'semi', accessories: ['crown'] } }), 403, 'pigeon.locked');
+});
+
+test('snow chosen at Christmas melts below its level and is back next December', async () => {
+  const [chat, a] = await pigeonChat();
+  await db.exec("UPDATE pigeons SET scenery = 'snow' WHERE chat_id = $1", [chat]);
+  const on = async (day: string) => (await progress.buildProgress(chat, Date.parse(`${day}T12:00:00Z`)))?.(a).scenery;
+  assert.deepEqual([await on('2027-01-06'), await on('2027-01-07'), await on('2027-12-01')], ['snow', 'rooftop', 'snow']);
+  await setXp(chat, xpForLevel(16));
+  assert.equal(await on('2027-02-10'), 'snow');
+});
+
+test('losing the database connection inside a transaction only fails that transaction', async () => {
+  const pid = async (client: pg.PoolClient) => (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  await assert.rejects(db.tx((client) => client.query('SELECT pg_terminate_backend(pg_backend_pid())')));
+  await assert.rejects(db.tx(async (client) => {
+    await db.exec('SELECT pg_terminate_backend($1)', [await pid(client)]);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // lost while no query is running
+    await client.query('SELECT 1');
+  }));
+  assert.deepEqual(await db.query('SELECT 1 AS ok'), [{ ok: 1 }]);
+});
+
 test('games: limits, pace and weekly board', async () => {
   const [chat, a, b] = await pigeonChat();
   const play = (user: number, game: string, score: unknown) => call(user, 'POST', `/chats/${chat}/games/${game}/score`, { score });

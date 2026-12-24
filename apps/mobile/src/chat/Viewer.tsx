@@ -38,6 +38,12 @@ export function Viewer({ items, startId, onClose, onNeedMore }: {
     if (index >= 0 && index < 2) onNeedMore?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index]);
+  // Deleted while it was open: the screen behind must know that nothing covers it any more.
+  const lost = startId !== null && id !== null && index < 0;
+  useEffect(() => {
+    if (lost) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lost]);
   useBackCloses(startId !== null && Boolean(message), onClose);
   if (startId === null || !message) return null;
   return (

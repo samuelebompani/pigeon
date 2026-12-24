@@ -34,17 +34,16 @@ const FOOD_EMOJI: Record<string, string> = {
   semi: '🌻',
 };
 
-const hungerColors = (c: ThemeColors) => [c.green, c.neck, c.wood, c.beak, c.red];
-
 const stageColors = (c: ThemeColors): Record<string, string> => ({ baby: c.beak, young: c.neck, adult: c.primary, elder: c.violet });
 
-type AdminTab = 'overview' | 'pigeons' | 'people' | 'safety';
+const peakOf = (values: number[]) => Math.max(0, ...values);
+
+type AdminTab = 'overview' | 'people' | 'pigeons';
 
 export default function AdminScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useStyles();
-  const HUNGER_COLORS = hungerColors(colors);
   const STAGE_COLORS = stageColors(colors);
   const { session } = useAuth();
   const { t } = useI18n();
@@ -61,7 +60,7 @@ export default function AdminScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
-    async (silent = false) => {
+    async () => {
       if (!isAdmin) {
         setLoading(false);
         return;
@@ -71,10 +70,7 @@ export default function AdminScreen() {
         setStats(data);
         setError(null);
       } catch (err) {
-        setError(errorText(err));
-        if (!silent) {
-          // keep the previous stats visible when a refresh fails
-        }
+        setError(errorText(err)); // the previous numbers stay on screen
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -85,16 +81,15 @@ export default function AdminScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void load(false);
+      void load();
     }, [load]),
   );
 
-  const cardStyle = twoColumns ? styles.cardHalf : undefined;
-  const tabs: { key: AdminTab; label: string; icon: IconName }[] = [
-    { key: 'overview', label: t('admin.tabOverview'), icon: 'stats-chart-outline' },
-    { key: 'pigeons', label: t('admin.tabPigeons'), icon: 'paw-outline' },
-    { key: 'people', label: t('admin.tabPeople'), icon: 'people-outline' },
-    { key: 'safety', label: t('admin.tabSafety'), icon: 'shield-checkmark-outline' },
+  const cardStyle = twoColumns ? styles.cardHalf : styles.cardFull;
+  const tabs: { value: AdminTab; label: string; icon?: IconName }[] = [
+    { value: 'overview', label: t('admin.tabOverview'), icon: twoColumns ? 'stats-chart-outline' : undefined },
+    { value: 'people', label: t('admin.tabPeople'), icon: twoColumns ? 'people-outline' : undefined },
+    { value: 'pigeons', label: t('admin.tabPigeons'), icon: twoColumns ? 'paw-outline' : undefined },
   ];
 
   return (
@@ -107,7 +102,7 @@ export default function AdminScreen() {
               icon="refresh" label={t('admin.refresh')} disabled={!isAdmin}
               onPress={() => {
                 setRefreshing(true);
-                void load(true);
+                void load();
               }}
             />
           )}
@@ -132,11 +127,15 @@ export default function AdminScreen() {
             title={t('common.retry')}
             onPress={() => {
               setLoading(true);
-              void load(false);
+              void load();
             }}
           />
         </View>
       ) : (
+        <>
+        <View style={styles.tabs}>
+          <Segmented<AdminTab> label={t('admin.title')} value={tab} onChange={setTab} options={tabs} />
+        </View>
         <ScrollView
           key={tab}
           contentContainerStyle={styles.scroll}
@@ -145,31 +144,17 @@ export default function AdminScreen() {
               refreshing={refreshing}
               onRefresh={() => {
                 setRefreshing(true);
-                void load(true);
+                void load();
               }}
               tintColor={colors.primary}
             />
           }
         >
-          {/* Intro */}
           <View style={styles.intro}>
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={styles.subtitle}>{t('admin.subtitle')}</Text>
-              <Text style={styles.updated}>
-                {t('admin.updatedAt', { time: formatTime(stats.generatedAt) })}
-              </Text>
-            </View>
-            <View style={styles.anonymousBadge}>
-              <Ionicons name="shield-checkmark-outline" size={13} color={colors.greenStrong} />
-              <Text style={styles.anonymousBadgeText}>{t('admin.anonymousBadge')}</Text>
-            </View>
+            <Ionicons name="shield-checkmark-outline" size={14} color={colors.greenStrong} />
+            <Text style={styles.subtitle}>{t('admin.subtitle')} {t('admin.updatedAt', { time: formatTime(stats.generatedAt) })}</Text>
           </View>
           {error ? <Text style={styles.inlineError}>{error}</Text> : null}
-
-          {/* Tabs */}
-          <View style={{ width: '100%' }}>
-            <Segmented<AdminTab> label={t('admin.title')} value={tab} onChange={setTab} options={tabs.map(({ key, label, icon }) => ({ value: key, label, icon: twoColumns ? icon : undefined }))} />
-          </View>
 
           {tab === 'overview' ? (
             <>
@@ -181,7 +166,7 @@ export default function AdminScreen() {
                   bg={colors.primarySoft}
                   label={t('admin.kpiUsers')}
                   value={stats.users.total}
-                  hint={`+${stats.users.new7d} · ${t('admin.short7d')}`}
+                  hint={t('admin.weekHint', { count: stats.users.new7d })}
                 />
                 <HeroStat
                   icon="chatbubbles-outline"
@@ -189,7 +174,7 @@ export default function AdminScreen() {
                   bg={colors.greenSoft}
                   label={t('admin.kpiChats')}
                   value={stats.chats.accepted}
-                  hint={`${stats.chats.acceptanceRate}%`}
+                  hint={t('admin.pendingHint', { count: stats.chats.pending })}
                 />
                 <HeroStat
                   icon="chatbubble-ellipses-outline"
@@ -197,7 +182,7 @@ export default function AdminScreen() {
                   bg={colors.beakSoft}
                   label={t('admin.kpiMessages')}
                   value={stats.messages.total}
-                  hint={`+${stats.messages.last24h} · 24 h`}
+                  hint={t('admin.weekHint', { count: stats.messages.last7d })}
                 />
                 <HeroStat
                   icon="paw-outline"
@@ -205,13 +190,13 @@ export default function AdminScreen() {
                   bg={colors.woodPale}
                   label={t('admin.kpiPigeons')}
                   value={stats.pigeons.total}
-                  hint={`+${stats.pigeons.new7d} · ${t('admin.short7d')}`}
+                  hint={t('admin.weekHint', { count: stats.pigeons.new7d })}
                 />
               </View>
 
               {/* Trends */}
               <Card icon="trending-up-outline" title={t('admin.trends')} style={styles.cardFull}>
-                <Text style={styles.subLabel}>{t('admin.trendMessages')}</Text>
+                <Text style={styles.subLabel}>{t('admin.trendMessages')} · {t('admin.peak', { count: peakOf(stats.trends.messages.map((p) => p.total)) })}</Text>
                 <StackedBars points={stats.trends.messages} />
                 <View style={styles.legendRow}>
                   <LegendDot color={colors.primary} label={t('admin.legendHuman')} />
@@ -219,59 +204,48 @@ export default function AdminScreen() {
                 </View>
                 <View style={[styles.trendSplit, twoColumns ? styles.trendSplitRow : null]}>
                   <View style={styles.trendHalf}>
-                    <Text style={styles.subLabel}>{t('admin.trendPigeons')}</Text>
+                    <Text style={styles.subLabel}>{t('admin.trendPigeons')} · {t('admin.peak', { count: peakOf(stats.trends.pigeons.map((p) => p.count)) })}</Text>
                     <SimpleBars points={stats.trends.pigeons} color={colors.wood} height={92} />
                   </View>
                   <View style={styles.trendHalf}>
-                    <Text style={styles.subLabel}>{t('admin.trendUsers')}</Text>
+                    <Text style={styles.subLabel}>{t('admin.trendUsers')} · {t('admin.peak', { count: peakOf(stats.trends.users.map((p) => p.count)) })}</Text>
                     <SimpleBars points={stats.trends.users} color={colors.neck} height={92} />
                   </View>
                 </View>
               </Card>
 
-              <Card icon="sparkles-outline" title={t('admin.v2.title')} style={styles.cardFull}>
-                <StatGrid
-                  columns={fourColumns ? 4 : 2}
-                  items={[
-                    { label: t('admin.v2.groups'), value: stats.groups?.total ?? 0 },
-                    { label: t('admin.v2.groupMembers'), value: stats.groups?.members ?? 0 },
-                    { label: t('admin.v2.polls'), value: stats.polls ?? 0 },
-                    { label: t('admin.v2.postcards'), value: stats.postcards ?? 0 },
-                    { label: t('admin.v2.secret'), value: stats.secretChats ?? 0 },
-                    { label: t('admin.v2.webPush'), value: stats.webPush ?? 0 },
-                    { label: t('admin.v2.files'), value: `${stats.media?.files ?? 0} · ${formatBytes(stats.media?.bytes ?? 0)}` },
-                    { label: t('admin.v2.free'), value: formatBytes(stats.media?.freeBytes ?? 0) },
+              <Card icon="calendar-outline" title={t('admin.periods')} style={cardStyle}>
+                <PeriodTable
+                  rows={[
+                    { label: t('admin.newUsers'), values: [stats.users.new24h, stats.users.new7d, stats.users.new30d] },
+                    { label: t('admin.activeUsers'), values: [null, stats.activeUsers.d7, stats.activeUsers.d30] },
+                    { label: t('admin.activeChats'), values: [null, stats.chats.active7d, stats.chats.active30d] },
+                    { label: t('admin.messages'), values: [stats.messages.last24h, stats.messages.last7d, stats.messages.last30d] },
+                    { label: t('admin.newPigeons'), values: [null, stats.pigeons.new7d, stats.pigeons.new30d] },
                   ]}
                 />
               </Card>
 
-              {/* Pigeon registry quick summary */}
-              <Card icon="paw-outline" title={t('admin.pigeonsTrackedTitle')} style={styles.cardFull}>
-                <View style={styles.pigeonBanner}>
-                  <View style={styles.pigeonBannerMain}>
-                    <View style={styles.pigeonBannerIcon}>
-                      <Text style={styles.pigeonBannerEmoji}>🕊️</Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.pigeonBannerValue}>{stats.pigeons.total}</Text>
-                      <Text style={styles.pigeonBannerLabel}>{t('admin.pigeonsTotal')}</Text>
-                    </View>
-                  </View>
-                  <View style={styles.pigeonBannerSide}>
-                    <Text style={styles.pigeonBannerPct}>{stats.pigeons.adoptionRate}%</Text>
-                    <Text style={styles.pigeonBannerLabel}>{t('admin.adoptionRate')}</Text>
-                  </View>
-                </View>
+              <Card icon="server-outline" title={t('admin.server')} style={cardStyle}>
+                <StatRow label={t('admin.v2.free')} value={stats.media ? formatBytes(stats.media.freeBytes) : '–'} />
+                <StatRow label={t('admin.v2.files')} value={stats.media ? `${stats.media.files} · ${formatBytes(stats.media.bytes)}` : '–'} />
+                <StatRow label={t('admin.v2.webPush')} value={stats.webPush ?? 0} />
+              </Card>
+
+              <Card icon="shield-checkmark-outline" title={t('admin.safety')} style={styles.cardFull}>
                 <StatGrid
-                  columns={fourColumns ? 4 : 2}
+                  columns={2}
                   items={[
-                    { label: t('admin.pigeonsActive'), value: stats.pigeons.active },
-                    { label: t('admin.pigeonsAdopted'), value: stats.pigeons.adopted },
-                    { label: t('admin.pigeonsInDovecote'), value: stats.pigeons.dovecote },
-                    { label: t('admin.pigeonsReserved'), value: stats.pigeons.reserved },
+                    { label: t('admin.reportsTotal'), value: stats.safety.reportsTotal },
+                    { label: t('admin.blocks'), value: stats.safety.blocks },
                   ]}
                 />
-                <Text style={styles.mutedSmall}>{t('admin.pigeonsTrackedBody')}</Text>
+                <BarList
+                  items={stats.reportReasons.map((item) => ({
+                    key: item.key, label: t(`report.reason.${item.key}`), count: item.count, color: colors.red,
+                  }))}
+                  emptyText={t('admin.noReports')}
+                />
               </Card>
             </>
           ) : null}
@@ -300,17 +274,13 @@ export default function AdminScreen() {
                   columns={fourColumns ? 4 : 2}
                   items={[
                     { label: t('admin.pigeonsActive'), value: stats.pigeons.active },
-                    { label: t('admin.pigeonsAdopted'), value: stats.pigeons.adopted },
                     { label: t('admin.pigeonsInDovecote'), value: stats.pigeons.dovecote },
                     { label: t('admin.pigeonsReserved'), value: stats.pigeons.reserved },
                     { label: t('admin.pigeonsReturned'), value: stats.pigeons.returned },
                     { label: t('admin.pigeonsAdoptions'), value: stats.pigeons.adoptions },
                     { label: t('admin.pigeonsPending'), value: stats.pigeons.pending },
-                    { label: t('admin.pigeonsNew7d'), value: stats.pigeons.new7d },
-                    { label: t('admin.pigeonsNew30d'), value: stats.pigeons.new30d },
                     { label: t('admin.pigeonsAvgAge'), value: stats.pigeons.avgAgeDays },
                     { label: t('admin.pigeonsWithoutPigeon'), value: stats.pigeons.withoutPigeon },
-                    { label: t('admin.pigeonsCoverage'), value: `${stats.pigeons.accessories.coverageRate}%` },
                   ]}
                 />
               </Card>
@@ -321,7 +291,7 @@ export default function AdminScreen() {
                   <View style={styles.gaugeHead}>
                     <Text style={styles.gaugeValue}>{stats.pigeons.hunger.avgHunger}%</Text>
                     <Text style={styles.mutedSmall}>
-                      {t('admin.hungerAvg', { percent: stats.pigeons.hunger.avgHunger })}
+                      {t('admin.hungerAvg')}
                     </Text>
                   </View>
                   <View style={styles.gaugeTrack}>
@@ -341,14 +311,6 @@ export default function AdminScreen() {
                     />
                   </View>
                 </View>
-                <StatGrid
-                  columns={2}
-                  items={[
-                    { label: t('admin.hungerMin'), value: `${stats.pigeons.hunger.minHunger}%` },
-                    { label: t('admin.hungerMax'), value: `${stats.pigeons.hunger.maxHunger}%` },
-                  ]}
-                />
-                <Text style={styles.subLabel}>{t('admin.hunger')}</Text>
                 <BarList
                   items={stats.pigeons.hunger.bands.map((band) => ({
                     key: band.key,
@@ -360,15 +322,6 @@ export default function AdminScreen() {
                           : t('admin.hungerDesperate'),
                     count: band.count,
                     color: band.key === 'content' ? colors.green : band.key === 'hungry' ? colors.wood : colors.red,
-                  }))}
-                />
-                <Text style={styles.subLabel}>{t('admin.hungerDistribution')}</Text>
-                <BarList
-                  items={stats.pigeons.hunger.histogram.map((bucket, index) => ({
-                    key: bucket.key,
-                    label: `${bucket.key.replace('-', '–')}%`,
-                    count: bucket.count,
-                    color: HUNGER_COLORS[index] ?? colors.green,
                   }))}
                 />
               </Card>
@@ -385,9 +338,6 @@ export default function AdminScreen() {
                     { label: t('admin.pigeonsMessagesPerPigeon'), value: stats.pigeons.activity.avgMessagesPerPigeon },
                   ]}
                 />
-                <Text style={styles.subLabel}>{t('admin.messages')}</Text>
-                <StatRow label={t('admin.pigeon')} value={stats.messages.pigeon} />
-                <StatRow label={t('admin.stickersCount')} value={stats.messages.stickers} />
               </Card>
 
               {/* Life stages */}
@@ -499,143 +449,78 @@ export default function AdminScreen() {
                 />
               </Card>
 
-              {/* Pigeon names */}
-              <Card icon="sparkles-outline" title={t('admin.names')} style={styles.cardFull}>
-                {stats.pigeons.names.length === 0 ? (
-                  <Text style={styles.mutedSmall}>{t('admin.noNames')}</Text>
-                ) : (
-                  <>
-                    <Text style={styles.mutedSmall}>
-                      {t('admin.pigeonsNamesCount', { count: stats.pigeons.names.length })}
-                    </Text>
-                    <View style={styles.namesWrap}>
-                      {stats.pigeons.names.map((name) => (
-                        <View key={name} style={styles.nameChip}>
-                          <Text style={styles.nameChipText}>{name}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  </>
-                )}
-              </Card>
             </>
           ) : null}
 
           {tab === 'people' ? (
             <>
-              {/* Users */}
-              <Card icon="people-outline" title={t('admin.users')} style={cardStyle}>
+              <Card icon="people-outline" title={t('admin.users')} style={styles.cardFull}>
                 <StatGrid
-                  columns={2}
+                  columns={fourColumns ? 4 : 2}
                   items={[
                     { label: t('admin.usersTotal'), value: stats.users.total },
-                    { label: t('admin.new24h'), value: stats.users.new24h },
-                    { label: t('admin.new7d'), value: stats.users.new7d },
-                    { label: t('admin.new30d'), value: stats.users.new30d },
-                    { label: t('admin.active7d'), value: stats.activeUsers.d7 },
-                    { label: t('admin.active30d'), value: stats.activeUsers.d30 },
                     { label: t('admin.receiptsOff'), value: stats.users.receiptsOff },
+                    { label: t('admin.v2.groups'), value: stats.groups?.total ?? 0 },
+                    { label: t('admin.v2.groupMembers'), value: stats.groups?.members ?? 0 },
                   ]}
                 />
               </Card>
 
-              {/* Chats */}
-              <Card icon="chatbubbles-outline" title={t('admin.chats')} style={cardStyle}>
+              <Card icon="chatbubbles-outline" title={t('admin.chats')} style={styles.cardFull}>
                 <StatGrid
-                  columns={2}
+                  columns={fourColumns ? 3 : 2}
                   items={[
-                    { label: t('admin.chatsTotal'), value: stats.chats.total },
                     { label: t('admin.accepted'), value: stats.chats.accepted },
                     { label: t('admin.pending'), value: stats.chats.pending },
                     { label: t('admin.declined'), value: stats.chats.declined },
-                    { label: t('admin.activeChats7d'), value: stats.chats.active7d },
-                    { label: t('admin.activeChats30d'), value: stats.chats.active30d },
                     { label: t('admin.acceptanceRate'), value: `${stats.chats.acceptanceRate}%` },
                     { label: t('admin.avgMessages'), value: stats.chats.avgMessages },
+                    { label: t('admin.v2.secret'), value: stats.secretChats ?? 0 },
                   ]}
                 />
               </Card>
 
-              {/* Messages */}
               <Card icon="chatbubble-ellipses-outline" title={t('admin.messages')} style={styles.cardFull}>
                 <StatGrid
                   columns={fourColumns ? 4 : 2}
                   items={[
-                    { label: t('admin.messagesTotal'), value: stats.messages.total },
                     { label: t('admin.human'), value: stats.messages.human },
                     { label: t('admin.pigeon'), value: stats.messages.pigeon },
-                    { label: t('admin.stickersCount'), value: stats.messages.stickers },
                     { label: t('admin.replies'), value: stats.messages.replies },
                     { label: t('admin.edited'), value: stats.messages.edited },
                     { label: t('admin.ephemeral'), value: stats.messages.ephemeral },
                     { label: t('admin.removed'), value: stats.messages.removed },
-                    { label: t('admin.last24h'), value: stats.messages.last24h },
-                    { label: t('admin.last7d'), value: stats.messages.last7d },
-                    { label: t('admin.last30d'), value: stats.messages.last30d },
                     { label: t('admin.avgLength'), value: stats.messages.avgLength },
+                    { label: t('admin.stickersCount'), value: stats.messages.stickers },
                   ]}
                 />
               </Card>
-            </>
-          ) : null}
 
-          {tab === 'safety' ? (
-            <>
-              {/* Stickers */}
-              <Card icon="sparkles-outline" title={t('admin.stickers')} style={cardStyle}>
-                {stats.stickers.every((s) => s.count === 0) ? (
-                  <Text style={styles.mutedSmall}>{t('admin.noStickers')}</Text>
-                ) : (
-                  <BarList
-                    items={stats.stickers
-                      .filter((item) => item.count > 0)
-                      .map((item) => ({
-                        key: item.key,
-                        label: t(`sticker.${item.key}`),
-                        count: item.count,
-                        color: colors.beak,
-                      }))}
-                  />
-                )}
-              </Card>
-
-              {/* Interactions */}
               <Card icon="heart-outline" title={t('admin.interactions')} style={cardStyle}>
-                <StatGrid
-                  columns={2}
+                <BarList
                   items={[
-                    { label: t('admin.reactions'), value: stats.interactions.reactions },
-                    { label: t('admin.pins'), value: stats.interactions.pins },
-                    { label: t('admin.bookmarks'), value: stats.interactions.bookmarks },
+                    { key: 'reactions', label: t('admin.reactions'), count: stats.interactions.reactions, color: colors.beak },
+                    { key: 'bookmarks', label: t('admin.bookmarks'), count: stats.interactions.bookmarks, color: colors.wood },
+                    { key: 'pins', label: t('admin.pins'), count: stats.interactions.pins, color: colors.primary },
+                    { key: 'postcards', label: t('admin.v2.postcards'), count: stats.postcards ?? 0, color: colors.violet },
+                    { key: 'polls', label: t('admin.v2.polls'), count: stats.polls ?? 0, color: colors.neck },
                   ]}
+                  emptyText={t('admin.noInteractions')}
                 />
               </Card>
 
-              {/* Safety */}
-              <Card icon="shield-checkmark-outline" title={t('admin.safety')} style={styles.cardFull}>
-                <StatGrid
-                  columns={fourColumns ? 5 : 2}
-                  items={[
-                    { label: t('admin.blocks'), value: stats.safety.blocks },
-                    { label: t('admin.reportsTotal'), value: stats.safety.reportsTotal },
-                    { label: t('admin.reportsOpen'), value: stats.safety.reportsOpen },
-                    { label: t('admin.reportsReviewed'), value: stats.safety.reportsReviewed },
-                    { label: t('admin.reportsDismissed'), value: stats.safety.reportsDismissed },
-                  ]}
-                />
-                <Text style={styles.subLabel}>{t('admin.reportReasons')}</Text>
+              <Card icon="happy-outline" title={t('admin.stickers')} style={cardStyle}>
                 <BarList
-                  items={stats.reportReasons.map((item) => ({
-                    key: item.key,
-                    label: t(`report.reason.${item.key}`),
-                    count: item.count,
-                    color: colors.red,
+                  items={stats.stickers.map((item) => ({
+                    key: item.key, label: t(`sticker.${item.key}`), count: item.count, color: colors.beak,
                   }))}
+                  emptyText={t('admin.noStickers')}
                 />
               </Card>
             </>
           ) : null}
         </ScrollView>
+        </>
       )}
     </Screen>
   );
@@ -724,6 +609,30 @@ function StatGrid({
           </Text>
         </View>
       ))}
+      {/* Keeps a last row that is not full aligned with the others. */}
+      {Array.from({ length: (columns - (items.length % columns)) % columns }, (_, i) => (
+        <View key={`gap-${i}`} style={{ flexGrow: 1, flexBasis: basis, paddingHorizontal: 11 }} />
+      ))}
+    </View>
+  );
+}
+
+/** One row per number, one column per period. A dash where the server does not count that period. */
+function PeriodTable({ rows }: { rows: { label: string; values: (number | null)[] }[] }) {
+  const styles = useStyles();
+  const { t } = useI18n();
+  return (
+    <View>
+      <View style={styles.periodRow}>
+        <Text style={styles.periodLabel} />
+        {['24 h', t('admin.days', { count: 7 }), t('admin.days', { count: 30 })].map((title) => <Text key={title} style={styles.periodHead}>{title}</Text>)}
+      </View>
+      {rows.map((row) => (
+        <View key={row.label} style={[styles.periodRow, styles.periodLine]}>
+          <Text style={styles.periodLabel}>{row.label}</Text>
+          {row.values.map((value, i) => <Text key={i} style={styles.periodValue}>{value ?? '–'}</Text>)}
+        </View>
+      ))}
     </View>
   );
 }
@@ -756,7 +665,7 @@ function BarList({
       {visible.map((item) => (
         <View key={item.key} style={styles.barRow}>
           {item.leading}
-          <Text style={styles.barLabel} numberOfLines={1}>
+          <Text style={styles.barLabel} numberOfLines={2}>
             {item.label}
           </Text>
           <View style={styles.barTrack}>
@@ -784,7 +693,7 @@ function StackedBars({ points }: { points: AdminStats['trends']['messages'] }) {
         const humanHeight = (point.human / max) * 100;
         const pigeonHeight = (point.pigeon / max) * 100;
         return (
-          <View key={point.date} style={styles.chartCol}>
+          <View key={point.date} style={styles.chartCol} accessible accessibilityLabel={`${point.date.slice(8)}: ${point.total}`}>
             <View style={styles.chartBarArea}>
               {point.pigeon > 0 ? (
                 <View
@@ -830,7 +739,7 @@ function SimpleBars({
   return (
     <View style={[styles.chart, { height }]}>
       {points.map((point) => (
-        <View key={point.date} style={styles.chartCol}>
+        <View key={point.date} style={styles.chartCol} accessible accessibilityLabel={`${point.date.slice(8)}: ${point.count}`}>
           <View style={styles.chartBarArea}>
             {point.count > 0 ? (
               <View
@@ -868,22 +777,10 @@ const useStyles = makeStyles(({ colors, radius, shadow }) => ({
   errorTitle: { fontFamily: fonts.semibold, fontSize: 17, color: colors.textStrong, textAlign: 'center' },
   mutedText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, textAlign: 'center', lineHeight: 20, maxWidth: 340 },
   mutedSmall: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
+  tabs: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 2 },
   scroll: { padding: 14, paddingBottom: 44, flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' },
-  intro: { width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  subtitle: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
-  updated: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.faint },
-  anonymousBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.greenSoft,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    borderColor: `${colors.green}33`,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-  },
-  anonymousBadgeText: { fontFamily: fonts.semibold, fontSize: 11, color: colors.greenStrong },
+  intro: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 },
+  subtitle: { flex: 1, fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
   inlineError: { width: '100%', fontFamily: fonts.medium, fontSize: 12.5, color: colors.red },
   heroRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   heroStat: {
@@ -948,6 +845,11 @@ const useStyles = makeStyles(({ colors, radius, shadow }) => ({
   },
   tileValue: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.textStrong, letterSpacing: -0.3 },
   tileLabel: { fontFamily: fonts.regular, fontSize: 11, color: colors.muted, lineHeight: 15 },
+  periodRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7 },
+  periodLine: { borderTopWidth: 1, borderTopColor: colors.border },
+  periodLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13.5, color: colors.text },
+  periodHead: { width: 58, textAlign: 'right', fontFamily: fonts.medium, fontSize: 11.5, color: colors.muted },
+  periodValue: { width: 58, textAlign: 'right', fontFamily: fonts.semibold, fontSize: 13.5, color: colors.textStrong },
   statRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   statLabel: { fontFamily: fonts.regular, fontSize: 13.5, color: colors.text, flex: 1 },
   statValue: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.textStrong },
@@ -1014,14 +916,4 @@ const useStyles = makeStyles(({ colors, radius, shadow }) => ({
   },
   chartSegment: { width: '100%' },
   chartDay: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.faint },
-  namesWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  nameChip: {
-    backgroundColor: colors.woodPale,
-    borderWidth: 1,
-    borderColor: colors.woodSoft,
-    borderRadius: radius.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  nameChipText: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.woodStrong },
 }));

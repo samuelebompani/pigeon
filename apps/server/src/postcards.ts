@@ -29,16 +29,19 @@ export function parsePostcard(input: unknown): PostcardInput {
   return result.data;
 }
 
-/** Attaches a flight to a message that was just inserted in the same transaction. */
-export async function insertPostcard(client: pg.PoolClient, messageId: number, p: PostcardInput): Promise<void> {
+/** Attaches a flight to a message that was just inserted in the same transaction. Publish the result after the commit. */
+export async function insertPostcard(client: pg.PoolClient, messageId: number, p: PostcardInput): Promise<ActivityResult> {
   const { rows: [message] } = await client.query<{ chat_id: number; user_id: number }>(
     'SELECT chat_id, user_id FROM messages WHERE id = $1',
     [messageId],
   );
   if (!message) throw badRequest('postcard.invalid');
   // One pigeon, one card, whoever sent it. The lock also serialises two cards sent at the same moment.
-  if (!(await lockActivePigeon(client, message.chat_id))) throw conflict('postcard.no_pigeon');
+  const pigeon = await lockActivePigeon(client, message.chat_id);
+  if (!pigeon) throw conflict('postcard.no_pigeon');
   if (await awayUntil(client, message.chat_id)) throw conflict('postcard.already_flying');
+  // Before the take-off: an errand asking for a postcard is swapped as soon as the pigeon is out.
+  const activity = await recordActivity(client, pigeon, { errands: ['send_postcard'] });
   await client.query(
     'INSERT INTO postcards (message_id, design, arrives_at) VALUES ($1, $2, NOW() + make_interval(secs => $3))',
     [messageId, p.design, p.flightSeconds],
@@ -48,6 +51,7 @@ export async function insertPostcard(client: pg.PoolClient, messageId: number, p
     'UPDATE messages SET expires_at = expires_at + make_interval(secs => $2) WHERE id = $1 AND expires_at IS NOT NULL',
     [messageId, p.flightSeconds],
   );
+  return activity;
 }
 
 type Landing = { chatId: number; senderId: number | null; pigeonName: string; activity: ActivityResult | null } | null;
@@ -102,7 +106,7 @@ async function notifyLanding(chat: ChatRow, senderId: number | null, name: strin
   );
   await notifyUsers(new Map(people.map((person) => [person.id, {
     title: name,
-    body: person.locale === 'it' ? '📮 Atterrato! C\'è una cartolina per te.' : '📮 Landed! There is a postcard for you.',
+    body: person.locale === 'it' ? '📮 Volo finito! C\'è una cartolina per te.' : '📮 Flight over! There is a postcard for you.',
     data: { chatId: chat.id },
   }])), chat.id);
 }

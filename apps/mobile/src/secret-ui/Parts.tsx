@@ -88,6 +88,7 @@ export function Facts({ compact = false }: { compact?: boolean }) {
     ['flask-outline', t('secret.fact.audit')],
     ['eye-outline', t('secret.fact.meta')],
     ['trash-outline', t('secret.fact.erase')],
+    ['calendar-outline', t('secret.fact.idle')],
     ['phone-portrait-outline', t('secret.fact.device')],
     ['globe-outline', t(Platform.OS === 'web' ? 'secret.fact.browser' : 'secret.fact.browserPhone')],
     ['hourglass-outline', t('secret.fact.wait')],

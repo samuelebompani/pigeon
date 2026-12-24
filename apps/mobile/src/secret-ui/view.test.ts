@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SecretChatView } from '../secret/manager';
-import { groupChats, renamedNames, safeIso, trustOf } from './view';
+import { hasLetters, isRefused, groupChats, renamedNames, safeIso, trustOf } from './view';
 
 const chat = (over: Partial<SecretChatView>): SecretChatView => ({
   chatId: 1, partner: { id: 2, username: 'leo', displayName: 'Leo' } as SecretChatView['partner'], status: 'open', createdAt: '2026-12-01T10:00:00Z',
@@ -32,4 +32,15 @@ test('requests come first and the latest arrival leads its group', () => {
     chat({ chatId: 4, status: 'incoming' }), chat({ chatId: 5, status: 'outgoing' }),
   ]);
   assert.deepEqual(groups.map((g) => [g.group, g.chats.map((c) => c.chatId)]), [['incoming', [4]], ['open', [3, 1]], ['waiting', [5]], ['other', [2]]]);
+});
+
+test('a refused key is not shown as waiting, and blocking warns only when there are letters', () => {
+  assert.equal(isRefused({ status: 'outgoing', keysChanged: true }), true);
+  assert.equal(isRefused({ status: 'outgoing', keysChanged: false }), false);
+  assert.equal(isRefused({ status: 'open', keysChanged: true }), false);
+  const { id } = chat({}).partner;
+  assert.equal(hasLetters([chat({ status: 'elsewhere' })], id), true);
+  assert.equal(hasLetters([chat({ status: 'closed' })], id), false);
+  assert.equal(hasLetters([chat({ status: 'open' })], id + 1), false);
+  assert.equal(hasLetters([chat({ status: 'open' })], undefined), false);
 });

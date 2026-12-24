@@ -50,6 +50,10 @@ export type OutboxEntry = {
   postcard: OutgoingMessage['postcard'] | null;
   attachment: OutboxAttachment | null;
   state: 'sending' | 'failed'; errorCode: string | null; attempts: number;
+  /** Answers like "busy" from a server that could be reached. Being offline does not count. */
+  busy?: number;
+  /** The file has already been sent a second time. */
+  reuploaded?: boolean;
   unsaved?: boolean;
 };
 

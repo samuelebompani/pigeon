@@ -227,10 +227,13 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
     openMedia: (message) => (message.pending ? undefined : setViewing(message.id)),
     retry: (message) => void letters.retry(message.pending?.clientId ?? ''),
     discard: (message) => void letters.discard(message.pending?.clientId ?? ''),
-    vote: (message, options) => attempt(letters.vote(message, options)),
+    vote: (message, options) => letters.vote(message, options).then(() => true, (err: unknown) => {
+      showToast(errorText(err), { tone: 'error' });
+      return false;
+    }),
     openVoters: setVoters,
     openNest,
-  }), [attempt, reply, jumpTo, openNest]);
+  }), [attempt, reply, jumpTo, openNest, showToast, errorText]);
 
   const itemsFor = (message: ChatMessage): Array<MenuItem | null | false> => {
     if (message.pending) {
@@ -287,8 +290,10 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
   const sky = useMemo(() => (air ? { ...air, height: Math.max(Math.min(air.height, 170), air.height * 0.5) } : null), [air]);
   const cards = messages.filter((m) => m.postcard && !m.postcard.landed && !m.deletedAt);
   const flyingCard = cards.find((m) => !m.pending) ?? null;
-  const now = useNow(flyingCard !== null);
-  const away = flyingCard?.postcard ? t('chat.pigeon.away', { left: formatLeft(Date.parse(flyingCard.postcard.arrivesAt) - now, locale) }) : null;
+  const [nestAway, setNestAway] = useState<string | null>(null);
+  const awayUntil = flyingCard?.postcard?.arrivesAt ?? nestAway;
+  const now = useNow(awayUntil !== null);
+  const away = awayUntil ? t('chat.pigeon.away', { left: formatLeft(Date.parse(awayUntil) - now, locale) }) : null;
   const catchLetter = useCallback(() => {
     setHolding(true);
     setTimeout(() => setHolding(false), 1100);
@@ -303,11 +308,11 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
     if (!pigeon || !roof || !air) return;
     if (message.postcard) void pip.current?.deliver(null, { x: air.x + air.width + 60, y: air.y + 40 }, { carry: 'postcard', returnHome: false });
     else if (message.sticker === 'fly') setFlights((n) => n + 1);
-    else if (!flyingCard) {
+    else if (!away) {
       flourish.current?.play({ x: roof.x + roof.width * 0.75, y: roof.y + roof.height * 0.2 }, { x: air.x + air.width - 26, y: air.y + air.height - 8 });
     }
   };
-  const postcardBlock = !pigeon ? t('chat.postcard.needPigeon') : cards.length > 0 ? t('chat.postcard.oneAtATime') : null;
+  const postcardBlock = !pigeon ? t('chat.postcard.needPigeon') : cards.length > 0 || away ? t('chat.postcard.oneAtATime') : null;
 
   // --- Layout ------------------------------------------------------------------------------------------------
   const [width, setWidth] = useState(0);
@@ -353,7 +358,7 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
             {accepted ? (
               <View onLayout={(e) => setStripTop(e.nativeEvent.layout.y)}>
                 <PigeonStrip
-                  chatId={chatId} pigeon={info.pigeon} partnerName={isGroup ? t('chat.theOthers') : title} away={away} onPerch={setPerch}
+                  chatId={chatId} pigeon={info.pigeon} partnerName={isGroup ? t('chat.theOthers') : title} away={away} onAway={setNestAway} onPerch={setPerch}
                   onFly={() => setFlights((n) => n + 1)} onOpenNest={openNest}
                 />
               </View>
@@ -381,14 +386,14 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
             </View>
             <FlyingPip
               ref={pip} active={accepted && pigeon !== null && focused} style={pigeonStyle} trigger={flights} dovecote={roof} area={sky}
-              personality={pigeon?.personality} hunger={pigeon?.hunger} stage={pigeonStage} carry={holding ? 'letter' : null} away={flyingCard !== null}
+              personality={pigeon?.personality} hunger={pigeon?.hunger} stage={pigeonStage} carry={holding ? 'letter' : null} away={away !== null}
             />
             <Flourish ref={flourish} onArrive={catchLetter} />
           </View>
           {info.canSend ? (
             <>
               <Composer
-                title={title} active={focused && !searching && (menu === null || menu.fromKeys) && viewing === null} editing={editing} replying={quoted} onEndEdit={() => setEditing(null)}
+                title={title} active={focused && !searching && (menu === null || menu.fromKeys) && viewing === null} editing={editing} replying={quoted} onEndEdit={() => setEditing(null)} onEditAgain={(message) => setEditing((now) => now ?? message)}
                 onCancelReply={cancelReply} onEditLast={editLast} onSent={onSent} postcardBlock={postcardBlock}
               />
               <View style={styles.inset}><BottomInset /></View>

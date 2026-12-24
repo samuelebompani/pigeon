@@ -105,3 +105,31 @@ test('bad frames are ignored; delays grow, are spread out and have a ceiling', a
   assert.equal(backoffDelay(50, 1), 30_000);
   assert.equal(tokenExpiry('garbage'), null);
 });
+
+test('in the background the phone closes the socket at once, and nothing reopens it', async () => {
+  const { rt, sockets, events } = setup();
+  rt.start();
+  await tick();
+  sockets[0].open();
+  rt.setActive(false, true);
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(events.at(-1), 'ws:disconnected');
+  rt.nudge();
+  await tick();
+  assert.equal(sockets.length, 1);
+  rt.setActive(true, true);
+  await tick();
+  assert.equal(sockets.length, 2);
+});
+
+test('a socket dropped while connecting is closed when it opens after all', async () => {
+  const { rt, sockets, events } = setup();
+  rt.start();
+  await tick();
+  let closed = 0;
+  // Like React Native on Android: closing does nothing before the connection exists.
+  sockets[0].close = () => { if (sockets[0].readyState === 1) closed += 1; };
+  rt.stop();
+  sockets[0].open();
+  assert.deepEqual([closed, events], [1, []]);
+});

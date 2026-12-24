@@ -8,6 +8,7 @@ import { PersonalityReveal } from '../components/PersonalityReveal';
 import { PipPoster } from '../components/PipPoster';
 import { nest as nestActions, useNest } from '../data';
 import { useErrorText, useI18n } from '../i18n';
+import { useAway } from '../nest/useAway';
 import { makeStyles } from '../theme';
 import { Badge, Button, Press, Txt, useDialog, useToast } from '../ui';
 
@@ -17,10 +18,12 @@ const DOVECOTE = require('../../assets/dovecote.png') as number;
  * The pigeon's corner of the chat: adopt one, answer a request, or see how yours is doing and look after it.
  * The bird itself is FlyingPip, drawn over everything and resting on this dovecote.
  */
-export function PigeonStrip({ chatId, pigeon, partnerName, away, onPerch, onFly, onOpenNest }: {
+export function PigeonStrip({ chatId, pigeon, partnerName, away, onAway, onPerch, onFly, onOpenNest }: {
   chatId: number; pigeon: PigeonState | null; partnerName: string;
   /** Out with a postcard: when it lands, in words. */
   away: string | null;
+  /** When it lands, from the nest: the postcard itself may be older than the messages on screen. */
+  onAway: (until: string | null) => void;
   /** Where the roof is, inside the strip. */
   onPerch: (rect: PerchRect | null) => void;
   onFly: () => void; onOpenNest: () => void;
@@ -30,7 +33,7 @@ export function PigeonStrip({ chatId, pigeon, partnerName, away, onPerch, onFly,
   const errorText = useErrorText();
   const { showToast } = useToast();
   const { confirm } = useDialog();
-  const { nest } = useNest(chatId);
+  const { nest, refresh } = useNest(chatId);
   const [busy, setBusy] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [reveal, setReveal] = useState(false);
@@ -39,6 +42,10 @@ export function PigeonStrip({ chatId, pigeon, partnerName, away, onPerch, onFly,
   const pending = pigeon?.pending ?? null;
   const name = active?.name ?? t('avatar.pigeon');
   const progress = nest?.progress ?? null;
+  // Asks again when the landing is late.
+  useAway(nest, refresh);
+  const until = active ? progress?.awayUntil ?? null : null;
+  useEffect(() => onAway(until), [until, onAway]);
 
   // The one who asked learns it here: the pigeon was not in the chat a moment ago.
   const before = useRef(active ? name : pending?.requestedByMe ? '' : null);

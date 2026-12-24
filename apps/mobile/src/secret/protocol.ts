@@ -6,6 +6,7 @@ import { expand, extract } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import { SecretError } from './errors';
+import { decodeUtf8, encodeUtf8 as utf8 } from './utf8';
 
 const VERSION = 'pigeon-secret/v1';
 export const KEY_BYTES = 32;
@@ -41,8 +42,6 @@ export type Sealed = { counter: number; nonce: Uint8Array; ciphertext: Uint8Arra
 /** What binds a letter to its place. The counter is added from the letter itself. */
 export type Context = { chatId: number; senderId: number };
 export type Letter = { text: string; sentAt: number };
-
-const utf8 = (text: string) => new TextEncoder().encode(text);
 
 function u64(value: number): Uint8Array {
   if (!Number.isSafeInteger(value) || value < 0) throw new SecretError('secret.malformed');
@@ -196,7 +195,7 @@ export function unpad(padded: Uint8Array): Letter {
   const sentAt = view.getUint32(1) * 2 ** 32 + view.getUint32(5);
   if (sentAt > MAX_DATE) throw new SecretError('secret.malformed');
   try {
-    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(padded.subarray(9, end)), sentAt };
+    return { text: decodeUtf8(padded.subarray(9, end)), sentAt };
   } catch {
     throw new SecretError('secret.malformed');
   }
@@ -284,7 +283,7 @@ export function sealRecord(key: Uint8Array, name: string, value: unknown, random
 export function openRecord<T>(key: Uint8Array, name: string, sealed: Uint8Array): T {
   const plain = xchacha20poly1305(key, sealed.subarray(0, NONCE_BYTES), encodeFields(`${VERSION} record`, name))
     .decrypt(sealed.subarray(NONCE_BYTES));
-  return JSON.parse(new TextDecoder().decode(plain)) as T;
+  return JSON.parse(decodeUtf8(plain)) as T;
 }
 
 // --- Base64, in the one spelling the server stores --------------------------------------------------------

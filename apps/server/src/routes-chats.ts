@@ -26,7 +26,7 @@ import {
   type ChatRow,
   type MemberRow,
 } from './chat-service';
-import { exec, one } from './db';
+import { exec, one, tx } from './db';
 import { badRequest, conflict, forbidden, notFound, tooMany } from './errors';
 import { emitChatUpdated, emitDisappearing, emitPigeon, emitPinned, emitToChat } from './events';
 import { jsonBody, loadChat, MAX_ID, parseBody, respond } from './http';
@@ -44,24 +44,29 @@ async function openDirectChat(user: UserRow, otherId: number): Promise<{ chat: C
   if (existing) return { chat: existing, created: false };
   const isNewAccount = Date.now() - new Date(user.created_at).getTime() < NEW_ACCOUNT_AGE_S * 1000;
   const limit = isNewAccount ? NEW_ACCOUNT_NEW_CONTACTS_PER_DAY : NEW_CONTACT_MAX_PER_DAY;
-  // contact_requests rows survive cancelled requests, so the quota cannot be reset.
-  const recent = await one<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM contact_requests WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 day'`,
-    [user.id],
-  );
-  if ((recent?.n ?? 0) >= limit) throw tooMany('chat.new_contact_limit');
-  const inserted = await one<ChatRow>(
-    `INSERT INTO chats (user_a_id, user_b_id, status, requested_by)
-     VALUES (LEAST($1::int, $2::int), GREATEST($1::int, $2::int), 'pending', $1::int)
-     ON CONFLICT (user_a_id, user_b_id) WHERE kind = 'direct' DO NOTHING
-     RETURNING *`,
-    [user.id, otherId],
-  );
-  if (inserted) {
-    await exec('INSERT INTO contact_requests (user_id) VALUES ($1)', [user.id]);
-    return { chat: inserted, created: true };
-  }
-  return { chat: (await one<ChatRow>(FIND_DIRECT, [user.id, otherId])) as ChatRow, created: false };
+  return tx(async (client) => {
+    // One at a time per person, or parallel requests would all see the same count.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`contact:${user.id}`]);
+    // contact_requests rows survive cancelled requests, so the quota cannot be reset.
+    const { rows: [recent] } = await client.query<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM contact_requests WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 day'`,
+      [user.id],
+    );
+    if (recent.n >= limit) throw tooMany('chat.new_contact_limit');
+    const { rows: [inserted] } = await client.query<ChatRow>(
+      `INSERT INTO chats (user_a_id, user_b_id, status, requested_by)
+       VALUES (LEAST($1::int, $2::int), GREATEST($1::int, $2::int), 'pending', $1::int)
+       ON CONFLICT (user_a_id, user_b_id) WHERE kind = 'direct' DO NOTHING
+       RETURNING *`,
+      [user.id, otherId],
+    );
+    if (inserted) {
+      await client.query('INSERT INTO contact_requests (user_id) VALUES ($1)', [user.id]);
+      return { chat: inserted, created: true };
+    }
+    const { rows: [other] } = await client.query<ChatRow>(FIND_DIRECT, [user.id, otherId]);
+    return { chat: other, created: false };
+  });
 }
 
 async function assertWritable({ chat }: ChatAccess): Promise<void> {
@@ -72,6 +77,12 @@ async function assertWritable({ chat }: ChatAccess): Promise<void> {
 /** Receipts and typing only travel inside an open, unblocked chat. */
 async function isLive({ chat }: ChatAccess): Promise<boolean> {
   return chat.status === 'accepted' && !(await isBlockedBetween(chat.user_a_id, chat.user_b_id));
+}
+
+/** Pins and timers are announced to the whole chat. */
+function limitChanges(userId: number): void {
+  if (!withinLimit(`chat-change:${userId}`, 30, 60_000)) throw tooMany();
+  recordHit(`chat-change:${userId}`);
 }
 
 function assertDirect(access: ChatAccess): UserRow {
@@ -240,7 +251,10 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const user = c.get('user');
     const access = await loadChat(c);
     const body = parseBody(z.object({ typing: z.boolean() }), await jsonBody(c));
-    if (await isLive(access)) {
+    // Too many are dropped without an error: nobody needs to know.
+    const allowed = withinLimit(`typing:${user.id}`, 120, 60_000);
+    if (allowed) recordHit(`typing:${user.id}`);
+    if (allowed && (await isLive(access))) {
       await emitToChat(access.chat.id, { type: 'typing', chatId: access.chat.id, userId: user.id, typing: body.typing }, user.id);
     }
     return c.json({ ok: true });
@@ -253,6 +267,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const access = await loadChat(c);
     await assertWritable(access);
     const body = parseBody(z.object({ messageId: z.number().int().positive() }), await jsonBody(c));
+    limitChanges(user.id);
     const message = await one<{ id: number }>(
       `SELECT id FROM messages
         WHERE id = $1 AND chat_id = $2 AND id >= $3 AND author_kind <> 'system' AND deleted_at IS NULL AND expired_at IS NULL
@@ -272,6 +287,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
   api.delete('/api/chats/:id/pin', async (c) => {
     const access = await loadChat(c);
     await assertWritable(access);
+    limitChanges(c.get('user').id);
     await exec('DELETE FROM chat_pins WHERE chat_id = $1', [access.chat.id]);
     await emitPinned(access.chat);
     return c.json({ pinned: null });
@@ -284,6 +300,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     if (access.chat.kind === 'group') requireRole(access.member, 'owner', 'admin');
     const body = parseBody(z.object({ seconds: z.number().int() }), await jsonBody(c));
     if (!(DISAPPEARING_OPTIONS as readonly number[]).includes(body.seconds)) throw badRequest('chat.disappearing_invalid');
+    limitChanges(c.get('user').id);
     await exec('UPDATE chats SET disappearing_seconds = $1 WHERE id = $2', [body.seconds, access.chat.id]);
     await emitDisappearing(access.chat, body.seconds);
     return c.json({ disappearingSeconds: body.seconds });

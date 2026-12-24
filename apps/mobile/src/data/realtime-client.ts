@@ -1,4 +1,5 @@
 // One authenticated WebSocket that comes back by itself. No React and no globals, so tests can drive it.
+import { fullEvent } from './compat';
 import type { ClientEvent, ServerEvent, ServerEventV2 } from '@pigeon/shared';
 import type { RefreshResult } from './http';
 
@@ -19,8 +20,6 @@ export type RealtimeDeps = {
 const PING_MS = 25_000;
 /** No frame for this long means the connection is dead even if nobody told us. */
 const SILENCE_MS = 60_000;
-/** Phones: closing the socket in the background lets push take over and saves battery. */
-const BACKGROUND_GRACE_MS = 20_000;
 const CONNECT_TIMEOUT_MS = 12_000;
 
 /** Expiry of a JWT in ms, or null when it cannot be read. */
@@ -51,7 +50,8 @@ export function createRealtime(deps: RealtimeDeps) {
   let active = true;
   let focusChat: number | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /** In the background on a phone: no socket until the app is back. */
+  let suspended = false;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   const focus = () => (active ? focusChat : null);
@@ -77,6 +77,8 @@ export function createRealtime(deps: RealtimeDeps) {
     socket = null;
     if (old) {
       old.onopen = old.onmessage = old.onerror = old.onclose = null;
+      // React Native on Android cannot close a socket that is still connecting: it would open later and stay.
+      if (old.readyState === 0) old.onopen = () => old.close();
       try {
         old.close();
       } catch {
@@ -90,7 +92,7 @@ export function createRealtime(deps: RealtimeDeps) {
   }
 
   function retryLater() {
-    if (!running || retryTimer) return;
+    if (!running || suspended || retryTimer) return;
     failures += 1;
     retryTimer = setTimeout(() => {
       retryTimer = null;
@@ -99,7 +101,7 @@ export function createRealtime(deps: RealtimeDeps) {
   }
 
   async function connect(): Promise<void> {
-    if (!running || socket) return;
+    if (!running || suspended || socket) return;
     clearRetry();
     const mine = ++generation;
     let token = deps.getToken();
@@ -146,7 +148,7 @@ export function createRealtime(deps: RealtimeDeps) {
       lastFrame = now();
       let event: RealtimeEvent;
       try {
-        event = JSON.parse(String(message.data)) as RealtimeEvent;
+        event = fullEvent(JSON.parse(String(message.data)) as RealtimeEvent);
       } catch {
         return;
       }
@@ -158,7 +160,7 @@ export function createRealtime(deps: RealtimeDeps) {
 
   /** Tries now instead of waiting: the app came back or the network did. */
   function nudge() {
-    if (!running) return;
+    if (!running || suspended) return;
     if (socket && connected && now() - lastFrame > SILENCE_MS) drop();
     if (socket) {
       send({ type: 'ping' });
@@ -187,24 +189,23 @@ export function createRealtime(deps: RealtimeDeps) {
       running = false;
       clearRetry();
       if (pingTimer) clearInterval(pingTimer);
-      if (backgroundTimer) clearTimeout(backgroundTimer);
-      pingTimer = backgroundTimer = null;
+      pingTimer = null;
       drop();
     },
-    /** `suspend` closes the socket after a while in the background (phones only). */
+    /**
+     * `suspend` closes the socket in the background (phones only), so push takes over and nobody looks online.
+     * At once and without a timer: Android stops JavaScript timers as soon as the app is hidden.
+     */
     setActive(next: boolean, suspend: boolean) {
-      if (backgroundTimer) clearTimeout(backgroundTimer);
-      backgroundTimer = null;
       const changed = active !== next;
       active = next;
+      suspended = !next && suspend;
       if (changed) send({ type: 'focus', chatId: focus() });
       if (next) {
         nudge();
       } else if (suspend) {
-        backgroundTimer = setTimeout(() => {
-          clearRetry();
-          drop();
-        }, BACKGROUND_GRACE_MS);
+        clearRetry();
+        drop();
       }
     },
     setFocus(chatId: number | null) {

@@ -9,18 +9,21 @@ import {
   fetchMessagesAfter,
   fetchMessagesBefore,
   getChatForUser,
+  getChatRow,
   isBlockedBetween,
   searchAllMessages,
   searchMessages,
   type ChatAccess,
   type ChatRow,
+  type MemberRow,
 } from './chat-service';
 import { exec, one, tx } from './db';
-import { ApiError, badRequest, conflict, forbidden, notFound } from './errors';
+import { ApiError, badRequest, conflict, forbidden, notFound, tooMany } from './errors';
 import { emitMessageUpdated, emitPinned } from './events';
 import { intParam, jsonBody, loadChat, MAX_ID, parseBody, respond } from './http';
 import { releaseMedia } from './media-store';
 import { emitProgress } from './progress';
+import { recordHit, withinLimit } from './ratelimit';
 import { forwardMessage, queueLinkPreview, sendMessage, validateContent } from './message-service';
 
 type LoadedMessage = {
@@ -39,10 +42,9 @@ type LoadedMessage = {
   content: string;
 };
 
-/** The message, if the user may see it: in a chat they are in, and not from before they joined. */
-async function loadMessage(rawId: string | undefined, userId: number, v2: boolean): Promise<{ message: LoadedMessage } & ChatAccess> {
+function findMessage(rawId: string | undefined): Promise<LoadedMessage | null> {
   const messageId = intParam(rawId, 'chat.message_not_found');
-  const message = await one<LoadedMessage>(
+  return one<LoadedMessage>(
     `SELECT m.id, m.chat_id, m.user_id, m.author_kind, m.sticker, m.media_id, md.kind AS media_kind, m.created_at, m.content,
             pl.message_id IS NOT NULL AS is_poll, pc.message_id IS NOT NULL AS is_postcard,
             (pc.message_id IS NOT NULL AND pc.landed_at IS NULL) AS flying,
@@ -54,6 +56,11 @@ async function loadMessage(rawId: string | undefined, userId: number, v2: boolea
       WHERE m.id = $1`,
     [messageId],
   );
+}
+
+/** The message, if the user may see it: in a chat they are in, and not from before they joined. */
+async function loadMessage(rawId: string | undefined, userId: number, v2: boolean): Promise<{ message: LoadedMessage } & ChatAccess> {
+  const message = await findMessage(rawId);
   const gone = () => notFound('chat.message_not_found');
   if (!message) throw gone();
   const access = await getChatForUser(message.chat_id, userId).catch((err: unknown) => {
@@ -63,6 +70,35 @@ async function loadMessage(rawId: string | undefined, userId: number, v2: boolea
   if (message.id < access.member.visible_from_id || (access.chat.kind === 'group' && !v2)) throw gone();
   return { message, ...access };
 }
+
+/** One's own message, also in a group left since (or from before coming back): what one wrote can always be taken back. */
+async function loadOwnMessage(rawId: string | undefined, userId: number, v2: boolean): Promise<Awaited<ReturnType<typeof loadMessage>>> {
+  try {
+    return await loadMessage(rawId, userId, v2);
+  } catch (err) {
+    if (!v2 || !(err instanceof ApiError) || err.status !== 404) throw err;
+    const message = await findMessage(rawId);
+    const [chat, member] = message?.user_id === userId
+      ? await Promise.all([
+        getChatRow(message.chat_id),
+        one<MemberRow>('SELECT * FROM chat_members WHERE chat_id = $1 AND user_id = $2', [message.chat_id, userId]),
+      ])
+      : [null, null];
+    if (!message || !member || chat?.kind !== 'group') throw err;
+    return { message, chat, member, partner: null };
+  }
+}
+
+/** Every one of these is broadcast to the chat. */
+function limitPerMinute(action: string, userId: number, max: number): void {
+  const key = `${action}:${userId}`;
+  if (!withinLimit(key, max, 60_000)) throw tooMany();
+  recordHit(key);
+}
+const EDITS_PER_MINUTE = 30;
+const REACTIONS_PER_MINUTE = 60; // votes included
+/** The app searches while one types, so slow typing takes a few. */
+const SEARCHES_PER_MINUTE = 30;
 
 async function assertNotBlocked(chat: ChatRow): Promise<void> {
   if (await isBlockedBetween(chat.user_a_id, chat.user_b_id)) throw conflict('chat.blocked');
@@ -131,12 +167,14 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
 
   api.get('/api/search/messages', async (c) => {
     const q = searchTerm(c.req.query('q'));
+    if (q !== '') limitPerMinute('search', c.get('user').id, SEARCHES_PER_MINUTE);
     return respond(c, { results: q === '' ? [] : await searchAllMessages(c.get('user').id, q, c.get('v2')) });
   });
 
   api.get('/api/chats/:id/search', async (c) => {
     const { chat } = await loadChat(c);
     const q = searchTerm(c.req.query('q'));
+    if (q !== '') limitPerMinute('search', c.get('user').id, SEARCHES_PER_MINUTE);
     return respond(c, { results: q === '' ? [] : await searchMessages(chat.id, c.get('user').id, q) });
   });
 
@@ -186,6 +224,7 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
   api.patch('/api/messages/:id', async (c) => {
     const user = c.get('user');
     const body = parseBody(z.object({ content: z.string() }), await jsonBody(c));
+    limitPerMinute('edit', user.id, EDITS_PER_MINUTE);
     const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
     if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
     await assertNotBlocked(chat);
@@ -204,10 +243,10 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
     return respond(c, { message: await fetchMessageById(message.id, user.id) });
   });
 
-  // Allowed even when blocked: taking back one's own words is always possible.
+  // Allowed even when blocked or after leaving the group: taking back one's own words is always possible.
   api.delete('/api/messages/:id', async (c) => {
     const user = c.get('user');
-    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    const { message, chat, member } = await loadOwnMessage(c.req.param('id'), user.id, c.get('v2'));
     if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
     assertNotRemoved(message);
     const unpinned = await tx(async (client) => {
@@ -225,7 +264,9 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
     if (unpinned) await emitPinned(chat);
     // A card taken back in mid-air brings the pigeon home.
     if (message.flying) await emitProgress(chat.id);
-    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+    const deleted = await fetchMessageById(message.id, user.id);
+    // Whoever left does not get to read what others may have changed since.
+    return respond(c, { message: deleted && member.left_at ? { ...deleted, replyTo: null } : deleted });
   });
 
   // --- Reactions, bookmarks, polls --------------------------------------------------------
@@ -235,6 +276,7 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
     const body = parseBody(z.object({ emoji: z.string() }), await jsonBody(c));
     const emoji = normalizeEmoji(body.emoji);
     if (!emoji) throw badRequest('chat.reaction_invalid');
+    limitPerMinute('react', user.id, REACTIONS_PER_MINUTE);
     const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
     await assertNotBlocked(chat);
     assertNotRemoved(message);
@@ -265,6 +307,7 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
   api.post('/api/messages/:id/vote', async (c) => {
     const user = c.get('user');
     const body = parseBody(z.object({ options: z.array(z.number().int().nonnegative()).max(POLL_MAX_OPTIONS) }), await jsonBody(c));
+    limitPerMinute('react', user.id, REACTIONS_PER_MINUTE);
     const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
     await assertNotBlocked(chat);
     assertNotRemoved(message);

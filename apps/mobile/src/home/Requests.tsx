@@ -5,7 +5,7 @@ import type { HomePayload } from '@pigeon/shared';
 import { chats, displayName, type HomeState } from '../data';
 import { formatListTime } from '../format';
 import { useI18n } from '../i18n';
-import { Button, makeStyles, Press, Txt, useTheme, UserAvatar } from '../ui';
+import { Button, makeStyles, Press, Txt, useDialog, useTheme, UserAvatar } from '../ui';
 import type { UserV2 } from '@pigeon/shared';
 import { useAction } from './useAction';
 
@@ -17,9 +17,16 @@ export function Requests({ incoming, outgoing, compact, onOpen }: Pick<HomeState
   const { colors } = useTheme();
   const styles = useStyles();
   const { busy, run } = useAction();
+  const { confirm } = useDialog();
   const [unfolded, setUnfolded] = useState(false);
   const listed = !compact || unfolded;
   if (incoming.length + outgoing.length === 0) return null;
+  const decline = async (request: Request) => {
+    const name = displayName(request.partner as UserV2);
+    if (await confirm({ title: t('chat.declineTitle'), body: t('chat.declineBody', { name }), confirmLabel: t('home.decline'), danger: true })) {
+      await run('no', () => chats.decline(request.chatId), t('chat.requestDeclined'));
+    }
+  };
   const person = (request: Request, text: string) => {
     const user = request.partner as UserV2;
     return (
@@ -44,7 +51,7 @@ export function Requests({ incoming, outgoing, compact, onOpen }: Pick<HomeState
           <View style={styles.buttons}>
             <Button
               title={t('home.decline')} variant="secondary" size="sm" style={{ flex: 1 }} disabled={busy !== null}
-              onPress={() => void run('no', () => chats.decline(request.chatId), t('chat.requestDeclined'))}
+              onPress={() => void decline(request)}
             />
             <Button
               title={t('home.accept')} size="sm" style={{ flex: 1 }} loading={busy === `yes${request.chatId}`} disabled={busy !== null}

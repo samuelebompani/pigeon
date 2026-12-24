@@ -1,6 +1,7 @@
 // The one instance of everything, wired to the platform. Screens use hooks.ts and actions.ts instead.
 import { Platform } from 'react-native';
 import { API_URL, WS_URL } from '../config';
+import { fullUser } from './compat';
 import { storage } from '../storage';
 import { attachmentFiles } from './attachments';
 import { createApi, type Session, type SessionChange } from './http';
@@ -18,7 +19,7 @@ export async function readStoredSession(): Promise<Session | null> {
   try {
     const raw = await storage.get(SESSION_KEY);
     const stored = raw ? (JSON.parse(raw) as Session) : null;
-    return stored?.accessToken && stored.refreshToken && stored.user ? stored : null;
+    return stored?.accessToken && stored.refreshToken && stored.user ? { ...stored, user: fullUser(stored.user) } : null;
   } catch {
     return null;
   }
@@ -87,8 +88,30 @@ async function buildForm(file: OutboxAttachment): Promise<FormData> {
   return form;
 }
 
+// A chosen logout can be cut short: the phone kills the app. The mark outlives everything it asks to delete, so
+// the next start finishes the job. An expired session never sets it.
+const WIPE_KEY = 'pigeon.cache.wipe';
+let leaving = false;
+/** Somebody chose to leave this device. Call it before the session goes. */
+export async function markLogout(): Promise<void> {
+  leaving = true;
+  await storage.set(WIPE_KEY, '1');
+}
+/** Whether the session that has just ended was ended on purpose, here. Answers once. */
+export function takeLogout(): boolean {
+  const chosen = leaving;
+  leaving = false;
+  return chosen;
+}
+
 export const store = new Store();
 export const sync: Sync = new Sync({
   api: http, db: localDb, files: attachmentFiles, store, realtime, buildForm, vault,
-  beforeWipe: destroySecretChats, onUnsaved: () => dispatchEvent({ type: 'outbox:unsaved' }),
+  beforeWipe: destroySecretChats,
+  wipe: {
+    begin: () => storage.set(WIPE_KEY, '1'),
+    pending: async () => (await storage.get(WIPE_KEY)) === '1',
+    done: () => storage.remove(WIPE_KEY),
+  },
+  onUnsaved: () => dispatchEvent({ type: 'outbox:unsaved' }),
 });

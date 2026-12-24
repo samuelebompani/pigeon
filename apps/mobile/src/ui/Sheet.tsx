@@ -8,6 +8,7 @@ import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { ModalToasts } from '../toast';
 import { useBackCloses } from './back';
+import { closedKeyboard } from './hardware-back';
 import { IconButton } from './Button';
 import { NATIVE_DRIVER, useReducedMotion, useWebKeyboardInset, useWide } from './hooks';
 import { Txt } from './Txt';
@@ -90,7 +91,7 @@ export function Sheet({ visible, onClose, title, children, footer, maxWidth = 56
   if (!mounted) return null;
   const slide = progress.interpolate({ inputRange: [0, 1], outputRange: [wide ? 24 : Math.min(height * 0.5, 420), 0] });
   return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+    <Modal visible transparent animationType="none" onRequestClose={() => { if (!closedKeyboard()) onClose(); }} statusBarTranslucent navigationBarTranslucent>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
         style={[styles.root, wide ? { justifyContent: 'center' } : null, { paddingBottom: webInset }]}

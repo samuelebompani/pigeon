@@ -293,6 +293,11 @@ export function sceneryLevel(scenery: string, nowMs: number = Date.now()): numbe
   return own(NEST_SCENERIES, scenery) ?? null;
 }
 
+/** The scenery to show today: snow chosen at Christmas without its level gives way to the rooftop until next December. */
+export function seasonalScenery(scenery: string, level: number, nowMs: number = Date.now()): string {
+  return isChristmasThing('sceneries', scenery) && (sceneryLevel(scenery, nowMs) ?? 1) > level ? 'rooftop' : scenery;
+}
+
 // Plain indexing would find inherited keys such as "constructor".
 function own<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
