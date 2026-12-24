@@ -50,14 +50,20 @@ export function useKeyboardVisible(): boolean {
 export function useWebKeyboardInset(): number {
   const [inset, setInset] = useState(0);
   useEffect(() => {
-    const viewport = Platform.OS === 'web' && typeof window !== 'undefined' ? window.visualViewport : null;
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const viewport = window.visualViewport;
     if (!viewport) return;
+    // iOS Safari may scroll the page up over the status bar when its keyboard opens; Android Chrome must be
+    // left alone: it pans the visual viewport to keep the focused field in sight, and forcing the window back
+    // to the top moves that field behind the keyboard, which closes it.
+    const ios = /iP(hone|ad|od)/.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const measure = () => {
       // Pinch zoom also shrinks the visual viewport; that is not a keyboard.
       const hidden = viewport.scale > 1.05 ? 0 : window.innerHeight - viewport.height;
       const next = hidden > 100 ? Math.round(hidden) : 0;
       setInset(next);
-      if (next > 0) window.scrollTo(0, 0);
+      if (next > 0 && ios) window.scrollTo(0, 0);
     };
     viewport.addEventListener('resize', measure);
     viewport.addEventListener('scroll', measure);
