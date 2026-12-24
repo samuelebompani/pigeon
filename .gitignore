@@ -11,3 +11,9 @@ npm-debug.log*
 apps/server/dist/
 apps/mobile/dist/
 apps/mobile/.expo/
+backups/
+.previous/
+.rolled-back/
+.incoming/
+.failed/
+.deployed

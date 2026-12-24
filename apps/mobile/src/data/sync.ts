@@ -1,0 +1,628 @@
+// Keeps the store, the disk cache and the server in step. The only place that turns events into state.
+import type {
+  ChatStateV2, HomePayloadV2, MessageV2, NestPayload, PigeonState, UserV2,
+} from '@pigeon/shared';
+import { ApiRequestError, type Api } from './http';
+import type { LocalDb } from './local-db';
+import type { Draft, OutboxAttachment, OutboxEntry, OutgoingMessage } from './model';
+import { Outbox, type AttachmentFiles } from './outbox';
+import type { Realtime, RealtimeEvent } from './realtime-client';
+import type { Store } from './store';
+import type { Vault } from './vault-types';
+
+const CACHED_MESSAGES = 100;
+/** Recent chats refreshed in the background after connecting, so they open offline later. */
+const WARM_CHATS = 12;
+const KEEP_IN_MEMORY = 15;
+
+export type SyncDeps = {
+  api: Api;
+  db: LocalDb;
+  files: AttachmentFiles;
+  store: Store;
+  realtime: Pick<Realtime, 'getActiveFocus'>;
+  /** Secret chat keys: wiped together with the cache. */
+  vault: Pick<Vault, 'clear'>;
+  /** Secret chats go first: they stop their own work and destroy their records. */
+  beforeWipe?: () => Promise<void>;
+  /** A message waits to be sent but could not be written to disk. */
+  onUnsaved?: () => void;
+  buildForm: (file: OutboxAttachment) => Promise<FormData>;
+  saveDelayMs?: number;
+};
+
+type Page = { messages: MessageV2[]; hasMore: boolean };
+
+export function isGone(error: unknown): boolean {
+  return error instanceof ApiRequestError && (error.code === 'chat.not_found' || error.code === 'chat.not_member');
+}
+
+export class Sync {
+  outbox: Outbox | null = null;
+  private open = new Map<number, number>();
+  private recent: number[] = [];
+  private hydrating = new Map<number, Promise<void>>();
+  private loads = new Map<number, Promise<void>>();
+  /** Chats whose older messages may have been edited or deleted while we were away. */
+  private stale = new Set<number>();
+  private homeLoad: Promise<void> | null = null;
+  private homeAgain = false;
+  private saves = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>();
+  private readSent = new Map<number, number>();
+  private deliveredSent = new Map<number, number>();
+  private deliveredTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private typingSent = new Map<number, { at: number; stop: ReturnType<typeof setTimeout> }>();
+  private sweeper: ReturnType<typeof setInterval> | null = null;
+  /** Changes on start and stop: answers that belong to a previous session are thrown away. */
+  private session = 0;
+
+  /** The last stop(), so a quick logout and login cannot wipe the new session's data. */
+  private stopping: Promise<void> = Promise.resolve();
+
+  constructor(private deps: SyncDeps) {}
+
+  private get store() {
+    return this.deps.store;
+  }
+
+  // --- Session -------------------------------------------------------------------
+  /** Name or picture changed: bubbles still waiting show the new one. */
+  setMe(user: UserV2): void {
+    if (this.store.me?.id === user.id) this.store.me = user;
+  }
+
+  /** Shows the cached data of this user, then refreshes it. */
+  async start(user: UserV2): Promise<void> {
+    const mine = ++this.session;
+    const { db, store } = this.deps;
+    store.me = user;
+    await this.stopping;
+    if (mine !== this.session) return;
+    const owner = await db.get<number>('owner');
+    if (mine !== this.session) return;
+    if (owner !== user.id) {
+      await this.wipeDisk();
+      if (mine !== this.session) return;
+      await db.set('owner', user.id);
+      if (mine !== this.session) return;
+    }
+    this.outbox = new Outbox({
+      db, files: this.deps.files,
+      upload: (entry, file, signal) => this.upload(entry, file, signal),
+      post: (entry) => this.post(entry),
+      onChange: (chatId, entries) => store.setPending(chatId, entries),
+      onUnsaved: () => this.deps.onUnsaved?.(),
+      onSent: (entry, message, remaining) => {
+        store.setUpload(entry.clientId, null);
+        store.confirmSent(entry.chatId, entry.clientId, message, remaining);
+        this.saveChat(entry.chatId);
+        this.saveHome();
+      },
+    });
+    this.sweeper = setInterval(() => {
+      store.sweepExpired();
+      store.sweepTyping();
+    }, 2000);
+    const [home, drafts] = await Promise.all([
+      db.get<HomePayloadV2>('home'), db.entries<Draft>('draft:'),
+    ]);
+    if (mine !== this.session) return;
+    for (const [key, draft] of drafts) {
+      const chatId = Number(key.slice(6));
+      if (!store.getDraft(chatId).text) store.setDraft(chatId, draft);
+    }
+    if (home && !store.getHome().loaded) store.applyHome(home, false);
+    this.outbox.kick();
+    void this.loadHome();
+  }
+
+  /** Ends the session. With `wipe` nothing readable stays on the device. */
+  stop(wipe: boolean): Promise<void> {
+    this.session += 1;
+    this.outbox?.stop();
+    this.outbox = null;
+    if (this.sweeper) clearInterval(this.sweeper);
+    this.sweeper = null;
+    for (const { timer } of this.saves.values()) clearTimeout(timer);
+    for (const timer of this.deliveredTimers.values()) clearTimeout(timer);
+    for (const { stop } of this.typingSent.values()) clearTimeout(stop);
+    for (const map of [this.saves, this.deliveredTimers, this.typingSent, this.readSent, this.deliveredSent,
+      this.hydrating, this.loads]) map.clear();
+    this.homeLoad = null;
+    this.homeAgain = false;
+    this.recent = [];
+    this.stale.clear();
+    this.store.reset();
+    if (wipe) this.stopping = this.stopping.then(() => this.wipeDisk());
+    return this.stopping;
+  }
+
+  private async wipeDisk(): Promise<void> {
+    await this.deps.beforeWipe?.().catch(() => undefined);
+    await this.deps.vault.clear().catch(() => undefined);
+    await this.deps.files.clear().catch(() => undefined);
+    await this.deps.db.clear();
+  }
+
+  private alive(session: number): boolean {
+    return session === this.session;
+  }
+
+  // --- Disk ------------------------------------------------------------------------
+  private saveSoon(key: string, value: () => unknown): void {
+    const old = this.saves.get(key);
+    if (old) clearTimeout(old.timer);
+    const session = this.session;
+    const run = async () => {
+      this.saves.delete(key);
+      if (this.alive(session)) await this.deps.db.set(key, value());
+    };
+    this.saves.set(key, { run, timer: setTimeout(() => void run(), this.deps.saveDelayMs ?? 600) });
+  }
+
+  /** Writes what is waiting. Call it when the app goes to the background. */
+  async flush(): Promise<void> {
+    await Promise.all([...this.saves.values()].map(({ timer, run }) => {
+      clearTimeout(timer);
+      return run();
+    }));
+  }
+
+  private saveHome(): void {
+    this.saveSoon('home', () => {
+      const { conversations, incoming, outgoing, totalUnread } = this.store.getHome();
+      return { conversations, incoming, outgoing, totalUnread };
+    });
+  }
+
+  private saveChat(chatId: number): void {
+    if (!this.store.hasChat(chatId)) return;
+    this.saveSoon(`chat:${chatId}`, () => {
+      const { info, hasMore, firstUnreadId } = this.store.getChat(chatId);
+      const all = this.store.getServerMessages(chatId);
+      const messages = all.slice(-CACHED_MESSAGES);
+      return { ...info, messages, hasMore: hasMore || all.length > messages.length, firstUnreadId };
+    });
+  }
+
+  private hydrate(chatId: number): Promise<void> {
+    if (this.store.hasChat(chatId)) return Promise.resolve();
+    let pending = this.hydrating.get(chatId);
+    if (!pending) {
+      const session = this.session;
+      pending = this.deps.db.get<ChatStateV2>(`chat:${chatId}`).then((cached) => {
+        if (cached && this.alive(session) && !this.store.hasChat(chatId)) {
+          this.store.applyChat(cached, 'cache');
+          this.stale.add(chatId);
+        }
+      }).finally(() => {
+        if (this.hydrating.get(chatId) === pending) this.hydrating.delete(chatId);
+      });
+      this.hydrating.set(chatId, pending);
+    }
+    return pending;
+  }
+
+  // --- Home --------------------------------------------------------------------------
+  loadHome(): Promise<void> {
+    if (this.homeLoad) {
+      // Something changed while the answer was on its way: ask once more afterwards.
+      this.homeAgain = true;
+      return this.homeLoad;
+    }
+    const session = this.session;
+    this.store.patchHome({ refreshing: true });
+    const run: Promise<void> = this.deps.api.request<HomePayloadV2>('/api/home')
+      .then((home) => {
+        if (!this.alive(session)) return;
+        this.store.applyHome(home);
+        this.saveHome();
+        for (const c of home.conversations) {
+          if (c.lastMessage && c.unread > 0 && c.lastMessage.userId !== this.store.me?.id) this.delivered(c.chatId, c.lastMessage.id);
+        }
+        void this.warm(home);
+      })
+      .catch((error: unknown) => {
+        if (this.alive(session)) this.store.patchHome({ refreshing: false, error });
+      })
+      .finally(() => {
+        if (this.homeLoad !== run) return;
+        this.homeLoad = null;
+        if (this.homeAgain) {
+          this.homeAgain = false;
+          void this.loadHome();
+        }
+      });
+    this.homeLoad = run;
+    return run;
+  }
+
+  /** Refreshes the cached copy of recent chats, one by one, only where it is out of date. */
+  private async warm(home: HomePayloadV2): Promise<void> {
+    const session = this.session;
+    for (const { chatId, lastMessage } of home.conversations.slice(0, WARM_CHATS)) {
+      if (!this.alive(session) || !this.store.isOnline()) return;
+      if (this.open.has(chatId)) continue;
+      const newest = this.store.hasChat(chatId)
+        ? this.store.getServerMessages(chatId).at(-1)?.id
+        : (await this.deps.db.get<ChatStateV2>(`chat:${chatId}`))?.messages.at(-1)?.id;
+      if (!this.alive(session)) return;
+      if (lastMessage && newest !== lastMessage.id) await this.loadChat(chatId);
+    }
+    this.trimMemory();
+  }
+
+  private trimMemory(): void {
+    const keep = new Set([...this.open.keys(), ...this.recent.slice(0, KEEP_IN_MEMORY)]);
+    for (const chatId of this.store.chatIds()) {
+      if (keep.has(chatId) || this.saves.has(`chat:${chatId}`) || (this.outbox?.list(chatId).length ?? 0) > 0) continue;
+      this.store.dropChat(chatId);
+    }
+  }
+
+  // --- Chats ---------------------------------------------------------------------------
+  /** A screen shows this chat. Returns the function to call when it goes away. */
+  openChat(chatId: number): () => void {
+    this.open.set(chatId, (this.open.get(chatId) ?? 0) + 1);
+    this.recent = [chatId, ...this.recent.filter((id) => id !== chatId)];
+    void this.loadChat(chatId);
+    return () => {
+      const left = (this.open.get(chatId) ?? 1) - 1;
+      if (left > 0) this.open.set(chatId, left);
+      else this.open.delete(chatId);
+      this.stopTyping(chatId);
+    };
+  }
+
+  loadChat(chatId: number): Promise<void> {
+    const running = this.loads.get(chatId);
+    if (running) return running;
+    const session = this.session;
+    const run = (async () => {
+      this.store.patchChat(chatId, { loading: true });
+      await this.hydrate(chatId);
+      if (!this.alive(session)) return;
+      try {
+        this.store.beginLoad(chatId);
+        const state = await this.deps.api.request<ChatStateV2>(`/api/chats/${chatId}`);
+        if (!this.alive(session)) return;
+        const { gapAfter } = this.store.applyChat(state, 'server');
+        if (gapAfter !== null) await this.fillGap(chatId, gapAfter, state.messages[0].id, session);
+        if (!this.alive(session)) return;
+        this.store.patchChat(chatId, { loading: false });
+        this.saveChat(chatId);
+        if (this.open.has(chatId) && this.stale.delete(chatId)) await this.recheckOlder(chatId, state.messages[0]?.id, session);
+      } catch (error) {
+        if (!this.alive(session)) return;
+        if (isGone(error)) this.forgetChat(chatId);
+        this.store.patchChat(chatId, { loading: false, error });
+      }
+    })().finally(() => {
+      if (this.loads.get(chatId) === run) this.loads.delete(chatId);
+    });
+    this.loads.set(chatId, run);
+    return run;
+  }
+
+  /** After a long absence: fetches what lies between the old history and the newest page. */
+  private async fillGap(chatId: number, after: number, until: number, session: number): Promise<void> {
+    let cursor = after;
+    try {
+      for (let page = 0; page < 5; page++) {
+        const { messages, hasMore } = await this.deps.api.request<Page>(`/api/chats/${chatId}/messages?after=${cursor}`);
+        if (!this.alive(session)) return;
+        this.store.upsert(chatId, messages, false);
+        cursor = messages.at(-1)?.id ?? until;
+        if (!hasMore || cursor >= until) return;
+      }
+    } catch {
+      // handled below
+    }
+    // Better to load history again on scroll than to hide a hole in the conversation.
+    if (this.alive(session)) this.store.trimBefore(chatId, until);
+  }
+
+  /** The newest page is fresh by now; this brings the one before it, kept from the cache, up to date too. */
+  private async recheckOlder(chatId: number, before: number | undefined, session: number): Promise<void> {
+    if (!before || (this.store.getServerMessages(chatId)[0]?.id ?? before) >= before) return;
+    try {
+      const page = await this.deps.api.request<Page>(`/api/chats/${chatId}/messages?before=${before}`);
+      if (!this.alive(session)) return;
+      this.store.applyOlder(chatId, page.messages, before, page.hasMore);
+      this.saveChat(chatId);
+    } catch {
+      this.stale.add(chatId);
+    }
+  }
+
+  async loadOlder(chatId: number): Promise<void> {
+    const view = this.store.getChat(chatId);
+    const oldest = this.store.getServerMessages(chatId)[0]?.id;
+    if (!view.hasMore || view.loadingOlder || !oldest) return;
+    const session = this.session;
+    this.store.patchChat(chatId, { loadingOlder: true });
+    try {
+      const page = await this.deps.api.request<Page>(`/api/chats/${chatId}/messages?before=${oldest}`);
+      if (!this.alive(session)) return;
+      // The history may have been reloaded meanwhile; then this page no longer joins up.
+      if (this.store.getServerMessages(chatId)[0]?.id === oldest) {
+        this.store.upsert(chatId, page.messages, false);
+        this.store.patchChat(chatId, { hasMore: page.hasMore });
+        this.saveChat(chatId);
+      }
+    } finally {
+      if (this.alive(session)) this.store.patchChat(chatId, { loadingOlder: false });
+    }
+  }
+
+  /** Loads history until a message is present (search results, quoted replies). */
+  async loadUntil(chatId: number, messageId: number): Promise<boolean> {
+    const has = () => this.store.getServerMessages(chatId).some((m) => m.id === messageId);
+    await this.loadChat(chatId);
+    for (let page = 0; page < 40 && !has(); page++) {
+      const oldest = this.store.getServerMessages(chatId)[0]?.id ?? 0;
+      if (!this.store.getChat(chatId).hasMore || oldest <= messageId) break;
+      try {
+        await this.loadOlder(chatId);
+      } catch {
+        break;
+      }
+      if ((this.store.getServerMessages(chatId)[0]?.id ?? 0) >= oldest) break;
+    }
+    return has();
+  }
+
+  /** Left, removed or deleted: takes the chat off the screen and off the disk. */
+  forgetChat(chatId: number): void {
+    const waiting = this.saves.get(`chat:${chatId}`);
+    if (waiting) clearTimeout(waiting.timer);
+    this.saves.delete(`chat:${chatId}`);
+    for (const entry of this.outbox?.list(chatId) ?? []) void this.outbox?.discard(entry.clientId);
+    this.store.dropChat(chatId);
+    this.store.removeConversation(chatId);
+    for (const key of ['chat', 'nest', 'draft']) void this.deps.db.remove(`${key}:${chatId}`);
+    this.saveHome();
+  }
+
+  // --- Sending -----------------------------------------------------------------------------
+  send(chatId: number, message: OutgoingMessage): string | null {
+    this.stopTyping(chatId);
+    return this.outbox?.enqueue(chatId, message) ?? null;
+  }
+
+  private async upload(entry: OutboxEntry, file: OutboxAttachment, signal: AbortSignal): Promise<number> {
+    this.store.setUpload(entry.clientId, 0);
+    const path = file.kind === 'voice' ? '/api/media/voice' : `/api/media?kind=${file.kind}`;
+    const { media } = await this.deps.api.upload<{ media: { id?: number; mediaId?: number } }>(
+      path, () => this.deps.buildForm(file),
+      { signal, onProgress: (value) => this.store.setUpload(entry.clientId, value) },
+    );
+    const id = media.mediaId ?? media.id;
+    if (!id) throw new ApiRequestError('common.server', 'Upload without an id', 500);
+    return id;
+  }
+
+  private async post(entry: OutboxEntry): Promise<MessageV2> {
+    const file = entry.attachment;
+    const { message } = await this.deps.api.request<{ message: MessageV2 }>(`/api/chats/${entry.chatId}/messages`, {
+      method: 'POST',
+      body: {
+        clientId: entry.clientId,
+        ...(entry.content ? { content: entry.content } : {}),
+        ...(entry.sticker ? { sticker: entry.sticker } : {}),
+        ...(entry.replyTo ? { replyToId: entry.replyTo.id } : {}),
+        ...(entry.mentions.length ? { mentions: entry.mentions } : {}),
+        ...(entry.poll ? { poll: entry.poll } : {}),
+        ...(entry.postcard ? { postcard: entry.postcard } : {}),
+        ...(file?.mediaId ? (file.kind === 'voice' ? { voiceId: file.mediaId } : { mediaId: file.mediaId }) : {}),
+      },
+    });
+    return message;
+  }
+
+  // --- Read, delivered, typing ---------------------------------------------------------------
+  /** Marks everything up to the newest message as read. Safe to call often. */
+  markRead(chatId: number): void {
+    const last = this.store.getServerMessages(chatId).at(-1)?.id ?? 0;
+    if (last === 0 || (this.readSent.get(chatId) ?? 0) >= last) return;
+    const { info } = this.store.getChat(chatId);
+    if (info && info.rawStatus !== 'accepted') return;
+    this.readSent.set(chatId, last);
+    this.store.updateConversation(chatId, (c) => (c.unread === 0 ? c : { ...c, unread: 0 }));
+    this.saveHome();
+    void this.deps.api.request(`/api/chats/${chatId}/read`, { method: 'POST', body: { lastMessageId: last } }).catch(() => {
+      if (this.readSent.get(chatId) === last) this.readSent.delete(chatId);
+    });
+  }
+
+  private delivered(chatId: number, messageId: number): void {
+    if ((this.deliveredSent.get(chatId) ?? 0) >= messageId) return;
+    this.deliveredSent.set(chatId, messageId);
+    if (this.deliveredTimers.has(chatId)) return;
+    // A burst of messages needs one receipt.
+    this.deliveredTimers.set(chatId, setTimeout(() => {
+      this.deliveredTimers.delete(chatId);
+      const lastMessageId = this.deliveredSent.get(chatId);
+      void this.deps.api.request(`/api/chats/${chatId}/delivered`, { method: 'POST', body: { lastMessageId } })
+        .catch(() => this.deliveredSent.delete(chatId));
+    }, 400));
+  }
+
+  /** Call on every keystroke; the server hears about it at most every 2.5 seconds. */
+  typing(chatId: number): void {
+    const old = this.typingSent.get(chatId);
+    if (old) clearTimeout(old.stop);
+    const due = !old || Date.now() - old.at > 2500;
+    this.typingSent.set(chatId, {
+      at: due ? Date.now() : old.at, stop: setTimeout(() => this.stopTyping(chatId), 3500),
+    });
+    if (due) this.sendTyping(chatId, true);
+  }
+
+  stopTyping(chatId: number): void {
+    const old = this.typingSent.get(chatId);
+    if (!old) return;
+    clearTimeout(old.stop);
+    this.typingSent.delete(chatId);
+    this.sendTyping(chatId, false);
+  }
+
+  private sendTyping(chatId: number, typing: boolean): void {
+    void this.deps.api.request(`/api/chats/${chatId}/typing`, { method: 'POST', body: { typing } }).catch(() => undefined);
+  }
+
+  // --- Nest and drafts --------------------------------------------------------------------------
+  async loadNest(chatId: number): Promise<void> {
+    const session = this.session;
+    if (!this.store.getNest(chatId)) {
+      const cached = await this.deps.db.get<NestPayload>(`nest:${chatId}`);
+      if (cached && this.alive(session) && !this.store.getNest(chatId)) this.store.setNest(chatId, cached);
+    }
+    const nest = await this.deps.api.request<NestPayload>(`/api/chats/${chatId}/nest`);
+    if (!this.alive(session)) return;
+    this.store.setNest(chatId, nest);
+    this.setPigeon(chatId, nest.pigeon);
+    this.saveNest(chatId);
+  }
+
+  private saveNest(chatId: number): void {
+    this.saveSoon(`nest:${chatId}`, () => this.store.getNest(chatId));
+  }
+
+  private setPigeon(chatId: number, pigeon: PigeonState | null): void {
+    this.store.patchInfo(chatId, { pigeon });
+    this.store.updateConversation(chatId, (c) => ({ ...c, pigeon }));
+    const nest = this.store.getNest(chatId);
+    if (nest && nest.pigeon !== pigeon) {
+      this.store.setNest(chatId, { ...nest, pigeon, progress: pigeon ? nest.progress : null });
+      this.saveNest(chatId);
+    }
+    this.saveChat(chatId);
+    this.saveHome();
+  }
+
+  setDraft(chatId: number, draft: Draft): void {
+    this.store.setDraft(chatId, draft);
+    this.saveSoon(`draft:${chatId}`, () => this.store.getDraft(chatId));
+  }
+
+  // --- Events ---------------------------------------------------------------------------------------
+  handle(event: RealtimeEvent): void {
+    const { store } = this;
+    switch (event.type) {
+      case 'ws:connected':
+        store.setOnline(true);
+        this.readSent.clear();
+        void this.loadHome();
+        for (const chatId of this.open.keys()) void this.loadChat(chatId);
+        this.outbox?.kick();
+        return;
+      case 'ws:disconnected':
+        store.setOnline(false);
+        for (const chatId of store.chatIds()) this.stale.add(chatId);
+        return;
+      case 'message:new':
+        void this.onMessage(event.chatId, event.message as MessageV2);
+        return;
+      case 'message:updated':
+        store.replace(event.chatId, event.message as MessageV2);
+        this.saveChat(event.chatId);
+        this.saveHome();
+        return;
+      case 'postcard:landed':
+        store.replace(event.chatId, event.message);
+        this.saveChat(event.chatId);
+        return;
+      case 'message:removed':
+        store.removeMessage(event.chatId, event.messageId);
+        this.saveChat(event.chatId);
+        if (store.getConversation(event.chatId)?.lastMessage?.id === event.messageId) void this.loadHome();
+        return;
+      case 'typing':
+        if (event.userId !== store.me?.id) store.setTyping(event.chatId, event.userId, event.typing);
+        return;
+      case 'chat:read':
+        store.markReceipt(event.chatId, event.userId, 'read', event.lastReadMessageId);
+        if (event.userId === store.me?.id) {
+          // Read on another device.
+          store.updateConversation(event.chatId, (c) =>
+            (c.unread > 0 && (c.lastMessage?.id ?? 0) <= event.lastReadMessageId ? { ...c, unread: 0 } : c));
+        }
+        return;
+      case 'chat:delivered':
+        store.markReceipt(event.chatId, event.userId, 'delivered', event.deliveredMessageId);
+        return;
+      case 'chat:updated':
+      case 'chat:members':
+        void this.loadHome();
+        if (this.open.has(event.chatId)) void this.reloadChat(event.chatId);
+        return;
+      case 'chat:removed':
+        this.forgetChat(event.chatId);
+        store.patchChat(event.chatId, { error: new ApiRequestError('chat.not_found', 'Not found', 404) });
+        void this.loadHome();
+        return;
+      case 'chat:settings':
+        store.patchInfo(event.chatId, { settings: event.settings });
+        store.updateConversation(event.chatId, (c) => ({ ...c, settings: event.settings }));
+        this.saveHome();
+        return;
+      case 'chat:pinned':
+        store.patchInfo(event.chatId, { pinned: event.pinned as MessageV2 | null });
+        this.saveChat(event.chatId);
+        return;
+      case 'chat:disappearing':
+        store.patchInfo(event.chatId, { disappearingSeconds: event.seconds });
+        store.updateConversation(event.chatId, (c) => ({ ...c, disappearingSeconds: event.seconds }));
+        this.saveChat(event.chatId);
+        return;
+      case 'presence':
+        store.setPresence(event.userId, { online: event.online, lastSeenAt: event.lastSeenAt });
+        return;
+      case 'pigeon:updated':
+        this.setPigeon(event.chatId, event.pigeon);
+        return;
+      case 'pigeon:progress': {
+        const nest = store.getNest(event.chatId);
+        if (nest) {
+          store.setNest(event.chatId, { ...nest, progress: event.progress });
+          this.saveNest(event.chatId);
+        }
+        return;
+      }
+      default: // hello, pong, petting and secret chats are for screens, through useRealtime()
+    }
+  }
+
+  /** A reload asked for by an event must see that event, so it cannot reuse one already in flight. */
+  private async reloadChat(chatId: number): Promise<void> {
+    await this.loads.get(chatId);
+    await this.loadChat(chatId);
+  }
+
+  private async onMessage(chatId: number, message: MessageV2): Promise<void> {
+    const { store } = this;
+    const session = this.session;
+    const mine = message.userId !== null && message.userId === store.me?.id;
+    const previousLast = store.getConversation(chatId)?.lastMessage?.id ?? 0;
+    const watching = this.deps.realtime.getActiveFocus() === chatId;
+    if (!store.noteLastMessage(chatId, message, mine || watching || message.authorKind === 'system' ? 0 : 1)) void this.loadHome();
+    this.saveHome();
+    if (message.userId !== null) store.setTyping(chatId, message.userId, false);
+    if (!mine) this.delivered(chatId, message.id);
+
+    if (!store.hasChat(chatId) && !this.loads.has(chatId)) await this.hydrate(chatId);
+    if (!this.alive(session)) return;
+    const known = store.getServerMessages(chatId);
+    // Appending to a cached copy is right only if nothing is missing in between.
+    const joined = store.isJoined(chatId) || this.loads.has(chatId) || known.at(-1)?.id === previousLast;
+    if (store.hasChat(chatId) && !joined) {
+      void this.loadChat(chatId);
+      return;
+    }
+    if (store.hasChat(chatId) || this.loads.has(chatId)) {
+      store.upsert(chatId, [message]);
+      this.saveChat(chatId);
+    }
+  }
+}

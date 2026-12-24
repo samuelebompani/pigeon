@@ -1,0 +1,301 @@
+import type { Hono } from 'hono';
+import { z } from 'zod';
+import { GROUP_MAX_MEMBERS, MESSAGE_EDIT_WINDOW_S, POLL_MAX_OPTIONS, POLL_OPTION_MAX, POLL_QUESTION_MAX } from '@pigeon/shared';
+import type { AppEnv } from './auth';
+import {
+  fetchLastMessages,
+  fetchMediaMessages,
+  fetchMessageById,
+  fetchMessagesAfter,
+  fetchMessagesBefore,
+  getChatForUser,
+  isBlockedBetween,
+  searchAllMessages,
+  searchMessages,
+  type ChatAccess,
+  type ChatRow,
+} from './chat-service';
+import { exec, one, tx } from './db';
+import { ApiError, badRequest, conflict, forbidden, notFound } from './errors';
+import { emitMessageUpdated, emitPinned } from './events';
+import { intParam, jsonBody, loadChat, MAX_ID, parseBody, respond } from './http';
+import { releaseMedia } from './media-store';
+import { emitProgress } from './progress';
+import { forwardMessage, queueLinkPreview, sendMessage, validateContent } from './message-service';
+
+type LoadedMessage = {
+  id: number;
+  chat_id: number;
+  user_id: number | null;
+  author_kind: 'user' | 'pigeon' | 'system';
+  sticker: string | null;
+  media_id: number | null;
+  media_kind: string | null;
+  is_poll: boolean;
+  is_postcard: boolean;
+  flying: boolean;
+  removed: boolean;
+  created_at: Date;
+  content: string;
+};
+
+/** The message, if the user may see it: in a chat they are in, and not from before they joined. */
+async function loadMessage(rawId: string | undefined, userId: number, v2: boolean): Promise<{ message: LoadedMessage } & ChatAccess> {
+  const messageId = intParam(rawId, 'chat.message_not_found');
+  const message = await one<LoadedMessage>(
+    `SELECT m.id, m.chat_id, m.user_id, m.author_kind, m.sticker, m.media_id, md.kind AS media_kind, m.created_at, m.content,
+            pl.message_id IS NOT NULL AS is_poll, pc.message_id IS NOT NULL AS is_postcard,
+            (pc.message_id IS NOT NULL AND pc.landed_at IS NULL) AS flying,
+            (m.deleted_at IS NOT NULL OR m.expired_at IS NOT NULL OR COALESCE(m.expires_at <= NOW(), FALSE)) AS removed
+       FROM messages m
+       LEFT JOIN media md ON md.id = m.media_id
+       LEFT JOIN polls pl ON pl.message_id = m.id
+       LEFT JOIN postcards pc ON pc.message_id = m.id
+      WHERE m.id = $1`,
+    [messageId],
+  );
+  const gone = () => notFound('chat.message_not_found');
+  if (!message) throw gone();
+  const access = await getChatForUser(message.chat_id, userId).catch((err: unknown) => {
+    // "chat not found" would confirm that the message exists.
+    throw err instanceof ApiError ? gone() : err;
+  });
+  if (message.id < access.member.visible_from_id || (access.chat.kind === 'group' && !v2)) throw gone();
+  return { message, ...access };
+}
+
+async function assertNotBlocked(chat: ChatRow): Promise<void> {
+  if (await isBlockedBetween(chat.user_a_id, chat.user_b_id)) throw conflict('chat.blocked');
+}
+
+function assertNotRemoved(message: LoadedMessage): void {
+  if (message.removed) throw conflict('chat.message_deleted');
+}
+
+const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+// The `v` flag needs ES2024 syntax, which the compiler target does not have yet.
+const EMOJI = new RegExp('^\\p{RGI_Emoji}$', 'v');
+
+/** Exactly one emoji, in its canonical colourful form; null for anything else. */
+export function normalizeEmoji(raw: string): string | null {
+  if (raw.length > 32 || [...segmenter.segment(raw)].length !== 1) return null;
+  if (EMOJI.test(raw)) return raw;
+  const colourful = `${raw}\uFE0F`; // some keyboards send ❤ without its variation selector
+  return EMOJI.test(colourful) ? colourful : null;
+}
+
+const cursor = (value: string | undefined): number | null => {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+const clientIdSchema = z.string().regex(/^[\w-]{8,40}$/);
+
+const pollSchema = z.object({
+  question: z.string().trim().min(1).max(POLL_QUESTION_MAX),
+  options: z.array(z.string().trim().min(1).max(POLL_OPTION_MAX)).min(2).max(POLL_MAX_OPTIONS)
+    .refine((options) => new Set(options.map((option) => option.toLowerCase())).size === options.length, 'options must differ'),
+  multiple: z.boolean().optional(),
+});
+
+const sendSchema = z.object({
+  clientId: clientIdSchema.optional(),
+  content: z.string().optional(),
+  sticker: z.string().nullable().optional(),
+  voiceId: z.number().int().positive().optional(),
+  mediaId: z.number().int().positive().optional(),
+  replyToId: z.number().int().positive().nullable().optional(),
+  mentions: z.array(z.number().int().positive().max(MAX_ID)).max(GROUP_MAX_MEMBERS).optional(),
+  poll: pollSchema.optional(),
+  postcard: z.unknown().optional(),
+});
+
+export function registerMessageRoutes(api: Hono<AppEnv>): void {
+  // --- Reading ------------------------------------------------------------------
+
+  api.get('/api/chats/:id/messages', async (c) => {
+    const user = c.get('user');
+    const { chat } = await loadChat(c);
+    const after = cursor(c.req.query('after'));
+    const before = cursor(c.req.query('before'));
+    if (after) return respond(c, await fetchMessagesAfter(chat.id, user.id, after));
+    if (before) return respond(c, await fetchMessagesBefore(chat.id, user.id, before, 50));
+    return respond(c, await fetchLastMessages(chat.id, user.id, 50));
+  });
+
+  const searchTerm = (raw: string | undefined): string => {
+    const q = (raw ?? '').trim();
+    if (q.length > 100 || q.includes('\0')) throw badRequest('validation.invalid');
+    return q;
+  };
+
+  api.get('/api/search/messages', async (c) => {
+    const q = searchTerm(c.req.query('q'));
+    return respond(c, { results: q === '' ? [] : await searchAllMessages(c.get('user').id, q, c.get('v2')) });
+  });
+
+  api.get('/api/chats/:id/search', async (c) => {
+    const { chat } = await loadChat(c);
+    const q = searchTerm(c.req.query('q'));
+    return respond(c, { results: q === '' ? [] : await searchMessages(chat.id, c.get('user').id, q) });
+  });
+
+  const GALLERY_KINDS = ['image', 'video', 'file', 'voice'];
+
+  api.get('/api/chats/:id/media', async (c) => {
+    const { chat } = await loadChat(c);
+    const kind = c.req.query('kind');
+    if (kind !== undefined && !GALLERY_KINDS.includes(kind)) throw badRequest('validation.invalid', 'kind');
+    const kinds = kind ? [kind] : ['image', 'video'];
+    return respond(c, await fetchMediaMessages(chat.id, c.get('user').id, kinds, cursor(c.req.query('before')) ?? Number.MAX_SAFE_INTEGER));
+  });
+
+  // --- Sending --------------------------------------------------------------------
+
+  api.post('/api/chats/:id/messages', async (c) => {
+    const access = await loadChat(c);
+    const body = parseBody(sendSchema, await jsonBody(c));
+    const { message, created } = await sendMessage(c.get('user'), access, body);
+    return respond(c, { message }, created ? 201 : 200);
+  });
+
+  const forwardSchema = z.object({ toChatId: z.number().int().positive().max(MAX_ID), clientId: clientIdSchema.optional() });
+
+  api.post('/api/messages/:id/forward', async (c) => {
+    const user = c.get('user');
+    const body = parseBody(forwardSchema, await jsonBody(c));
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    assertNotRemoved(message);
+    await assertNotBlocked(chat);
+    if (message.flying) throw conflict('postcard.in_flight');
+    // A poll belongs to the people it was asked to, and "X joined" means nothing elsewhere.
+    if (message.is_poll || message.author_kind === 'system') throw badRequest('chat.forward_unsupported');
+
+    const target = await getChatForUser(body.toChatId, user.id);
+    if (target.chat.kind === 'group' && !c.get('v2')) throw notFound('chat.not_found');
+    if (target.chat.status !== 'accepted') throw conflict('chat.not_accepted');
+    await assertNotBlocked(target.chat);
+    if (target.chat.id === chat.id) throw badRequest('chat.forward_same_chat');
+
+    const result = await forwardMessage(user, target.chat, message, body.clientId);
+    return respond(c, { message: result.message }, result.created ? 201 : 200);
+  });
+
+  // --- Editing and deleting -----------------------------------------------------------
+
+  api.patch('/api/messages/:id', async (c) => {
+    const user = c.get('user');
+    const body = parseBody(z.object({ content: z.string() }), await jsonBody(c));
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
+    await assertNotBlocked(chat);
+    assertNotRemoved(message);
+    if (message.sticker) throw badRequest('chat.sticker_edit');
+    if (message.media_kind === 'voice' || message.is_poll || message.is_postcard) throw badRequest('chat.media_edit');
+    // Only a caption may be emptied: a text message without text would be nothing at all.
+    const content = message.media_id !== null && body.content.trim() === '' ? '' : validateContent(body.content);
+    if (Date.now() - new Date(message.created_at).getTime() > MESSAGE_EDIT_WINDOW_S * 1000) throw badRequest('chat.edit_window');
+    await exec(
+      'UPDATE messages SET content = $1, edited_at = NOW(), updated_at = NOW(), link_preview = NULL WHERE id = $2 AND deleted_at IS NULL',
+      [content, message.id],
+    );
+    await emitMessageUpdated(chat, message.id);
+    queueLinkPreview(chat, message.id, content);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+
+  // Allowed even when blocked: taking back one's own words is always possible.
+  api.delete('/api/messages/:id', async (c) => {
+    const user = c.get('user');
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    if (message.user_id !== user.id) throw forbidden('chat.not_own_message');
+    assertNotRemoved(message);
+    const unpinned = await tx(async (client) => {
+      await client.query(
+        `UPDATE messages SET content = '', sticker = NULL, media_id = NULL, link_preview = NULL, mentions = '{}',
+                deleted_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [message.id],
+      );
+      await client.query('DELETE FROM polls WHERE message_id = $1', [message.id]);
+      await client.query('DELETE FROM postcards WHERE message_id = $1', [message.id]);
+      return (await client.query('DELETE FROM chat_pins WHERE message_id = $1', [message.id])).rowCount;
+    });
+    await releaseMedia([message.media_id]);
+    await emitMessageUpdated(chat, message.id);
+    if (unpinned) await emitPinned(chat);
+    // A card taken back in mid-air brings the pigeon home.
+    if (message.flying) await emitProgress(chat.id);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+
+  // --- Reactions, bookmarks, polls --------------------------------------------------------
+
+  api.post('/api/messages/:id/reactions', async (c) => {
+    const user = c.get('user');
+    const body = parseBody(z.object({ emoji: z.string() }), await jsonBody(c));
+    const emoji = normalizeEmoji(body.emoji);
+    if (!emoji) throw badRequest('chat.reaction_invalid');
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    await assertNotBlocked(chat);
+    assertNotRemoved(message);
+    // The same emoji again takes it back; another one replaces it.
+    const removed = await exec('DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3', [message.id, user.id, emoji]);
+    if (removed.rowCount === 0) {
+      await exec(
+        `INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)
+         ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = EXCLUDED.emoji, created_at = NOW()`,
+        [message.id, user.id, emoji],
+      );
+    }
+    await exec('UPDATE messages SET updated_at = NOW() WHERE id = $1', [message.id]);
+    await emitMessageUpdated(chat, message.id);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+
+  api.post('/api/messages/:id/bookmark', async (c) => {
+    const user = c.get('user');
+    const { message } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    assertNotRemoved(message);
+    const removed = await exec('DELETE FROM message_bookmarks WHERE user_id = $1 AND message_id = $2', [user.id, message.id]);
+    const bookmarked = removed.rowCount === 0;
+    if (bookmarked) await exec('INSERT INTO message_bookmarks (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [user.id, message.id]);
+    return respond(c, { bookmarked, message: await fetchMessageById(message.id, user.id) });
+  });
+
+  api.post('/api/messages/:id/vote', async (c) => {
+    const user = c.get('user');
+    const body = parseBody(z.object({ options: z.array(z.number().int().nonnegative()).max(POLL_MAX_OPTIONS) }), await jsonBody(c));
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    await assertNotBlocked(chat);
+    assertNotRemoved(message);
+    const chosen = [...new Set(body.options)];
+    await tx(async (client) => {
+      const { rows: [poll] } = await client.query<{ count: number; multiple: boolean; closed_at: Date | null }>(
+        'SELECT jsonb_array_length(options) AS count, multiple, closed_at FROM polls WHERE message_id = $1 FOR UPDATE',
+        [message.id],
+      );
+      if (!poll) throw badRequest('poll.not_found');
+      if (poll.closed_at) throw conflict('poll.closed');
+      if (chosen.some((index) => index >= poll.count) || (!poll.multiple && chosen.length > 1)) throw badRequest('poll.invalid_vote');
+      await client.query('DELETE FROM poll_votes WHERE message_id = $1 AND user_id = $2', [message.id, user.id]);
+      await client.query(
+        'INSERT INTO poll_votes (message_id, user_id, option_index) SELECT $1, $2, unnest($3::smallint[])',
+        [message.id, user.id, chosen],
+      );
+    });
+    await emitMessageUpdated(chat, message.id);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+
+  api.post('/api/messages/:id/poll/close', async (c) => {
+    const user = c.get('user');
+    const { message, chat, member } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    assertNotRemoved(message);
+    if (!message.is_poll) throw badRequest('poll.not_found');
+    const isAdmin = chat.kind === 'group' && member.role !== 'member';
+    if (message.user_id !== user.id && !isAdmin) throw forbidden('chat.not_own_message');
+    await exec('UPDATE polls SET closed_at = COALESCE(closed_at, NOW()) WHERE message_id = $1', [message.id]);
+    await emitMessageUpdated(chat, message.id);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+}

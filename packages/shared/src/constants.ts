@@ -1,9 +1,19 @@
 // Domain constants shared by the server and the app.
 
+export const DISPLAY_NAME_MAX = 40;
+export const BIO_MAX = 160;
+export const GROUP_DESCRIPTION_MAX = 300;
+export const POLL_QUESTION_MAX = 200;
+export const POLL_OPTION_MAX = 100;
+export const AVATAR_MAX_BYTES = 4 * 1024 * 1024;
+export const THUMB_MAX_BYTES = 512 * 1024;
+
 export const USERNAME_PATTERN = /^[a-zA-Z0-9_]{3,20}$/;
 
 // Bump when Terms of Service / Privacy Policy change: clients re-ask acceptance.
-export const LEGAL_VERSION = '2026-12-22';
+export const LEGAL_VERSION = '2026-12-24';
+/** The text inside Pigeon 1. Those apps cannot show a newer one, so they go on with this until they are updated. */
+export const LEGACY_LEGAL_VERSION = '2026-12-22';
 
 export const EMAIL_MAX_CHARS = 254;
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -19,7 +29,7 @@ export function normalizeEmail(value: string): string {
 }
 export const PASSWORD_MIN_CHARS = 8;
 export const PASSWORD_MAX_BYTES = 72;
-export const MESSAGE_MAX_CHARS = 1000;
+export const MESSAGE_MAX_CHARS = 4000;
 export const MESSAGE_EDIT_WINDOW_S = 900;
 
 export const DISAPPEARING_OPTIONS = [0, 300, 3600, 86400, 604800] as const;
@@ -91,12 +101,12 @@ export type Locale = (typeof LOCALES)[number];
 
 // --- Chat / anti-spam limits ------------------------------------------------
 export const MESSAGE_MAX_PER_10S = 20;
-export const MESSAGE_MAX_PER_HOUR = 120;
-export const MESSAGE_MAX_PER_DAY = 300;
+export const MESSAGE_MAX_PER_HOUR = 1000;
+export const MESSAGE_MAX_PER_DAY = 5000;
 export const NEW_CONTACT_MAX_PER_DAY = 5;
 export const NEW_ACCOUNT_AGE_S = 86400;
 export const NEW_ACCOUNT_NEW_CONTACTS_PER_DAY = 2;
-export const NEW_ACCOUNT_MESSAGES_PER_HOUR = 60;
+export const NEW_ACCOUNT_MESSAGES_PER_HOUR = 300;
 export const PENDING_MESSAGES_MAX = 1;
 
 // --- Pigeon -----------------------------------------------------------------

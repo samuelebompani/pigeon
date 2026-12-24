@@ -3,27 +3,74 @@
     "name": "Pigeon",
     "slug": "pigeon",
     "scheme": "pigeon",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.pigeon.app",
       "infoPlist": {
         "UIBackgroundModes": [
           "remote-notification"
-        ]
-      }
+        ],
+        "CFBundleDevelopmentRegion": "it",
+        "CFBundleLocalizations": [
+          "it",
+          "en"
+        ],
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "associatedDomains": [
+        "applinks:62.83.165.102.sslip.io"
+      ]
     },
     "android": {
       "package": "com.pigeon.app",
       "adaptiveIcon": {
-        "backgroundColor": "#4a6b83",
-        "foregroundImage": "./assets/adaptive-icon.png"
+        "backgroundColor": "#FFC9D6",
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon-mono.png"
       },
-      "versionCode": 3,
-      "googleServicesFile": "./google-services.json"
+      "versionCode": 20,
+      "googleServicesFile": "./google-services.json",
+      "softwareKeyboardLayoutMode": "resize",
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "62.83.165.102.sslip.io",
+              "pathPrefix": "/invite/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -32,11 +79,16 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       [
         "expo-notifications",
         {
-          "color": "#4a6b83",
+          "color": "#0E7490",
           "icon": "./assets/notification-icon.png",
           "defaultChannel": "default"
         }
@@ -44,7 +96,32 @@
       "expo-status-bar",
       "expo-font",
       "expo-updates",
-      "expo-audio"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Pigeon usa il microfono per registrare i messaggi vocali e l’audio dei video.",
+          "recordAudioAndroid": true,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "expo-image",
+      "expo-sqlite",
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": false,
+          "supportsPictureInPicture": false
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Pigeon accede alle foto che scegli per inviarle nelle chat o usarle come immagine del profilo.",
+          "cameraPermission": "Pigeon usa la fotocamera per scattare foto e video da inviare nelle chat.",
+          "microphonePermission": "Pigeon usa il microfono per registrare i messaggi vocali e l’audio dei video."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": false
@@ -61,12 +138,13 @@
     },
     "owner": "samuelebompani",
     "runtimeVersion": {
-      "policy": "appVersion"
+      "policy": "fingerprint"
     },
     "updates": {
       "url": "https://u.expo.dev/a8d8c26c-b8e1-4b89-9419-855229ac90e9",
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0
-    }
+    },
+    "backgroundColor": "#F2F5F9"
   }
 }

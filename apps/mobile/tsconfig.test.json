@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": ["test/**/*.ts", "src/**/*.test.ts", "expo-env.d.ts"],
+  "exclude": ["node_modules", "dist"]
+}

@@ -1,6 +1,11 @@
-# Pigeon — chat app for Android, iOS and Web
+# Pigeon: chat app for Android, iOS and Web
 
-A cross-platform rebuild of [pigeon-php](https://github.com/samuelebompani/pigeon-php): private 1:1 chats with a shared virtual pigeon that two people adopt, feed and dress up together.
+Private and group chats where every chat can adopt a pigeon to feed, dress up, play with and send out with postcards.
+Version 2, grown from [pigeon-php](https://github.com/samuelebompani/pigeon-php).
+
+- **Coming from version 1? Read [docs/UPGRADE.md](docs/UPGRADE.md) before you push**: a push to `master` upgrades the server.
+- AI assistants: start from [AGENTS.md](AGENTS.md).
+- What the app should feel like: [docs/DESIGN.md](docs/DESIGN.md). How the app code is built: [docs/APP_FOUNDATION.md](docs/APP_FOUNDATION.md).
 
 One TypeScript codebase for all three platforms:
 
@@ -24,23 +29,21 @@ One TypeScript codebase for all three platforms:
 | API | Node 22, Hono, Zod, `pg` (plain SQL) | Tiny, fast, zero-ORM, easy to deploy anywhere |
 | Database | Postgres 16 | Relational data (chats, messages, reactions) with `ON CONFLICT`, CTEs, transactions |
 | Animations | Lottie (`lottie-react-native` native, `lottie-web` on web) + `pipStyle()` | 15 pigeon animations recoloured/dressed at runtime — no duplicated asset variants |
-| Push | Expo Push API (FCM/APNs) | Free, no server credentials needed for Firebase/APNs |
+| Push | Expo Push API (FCM/APNs) and Web Push (VAPID) | Free; the web keys are created by the server |
 
 ---
 
-## Features (first build: working core + pigeon)
+## Features
 
-- **Accounts**: register, login, logout, refresh-token rotation (30 days), Argon2id password hashing (legacy scrypt upgrade), profile (username, avatar, language), password change, account deletion. **Account recovery**: optional recovery email at signup (or Profile → Security, password-confirmed) with a 6-digit code valid 10 minutes, single-use and attempt-limited (HMAC-SHA256 stored, SMTP configurable); plus 10 single-use high-entropy offline recovery codes shown once at signup as a backup. Password reset from the login screen consumes the code atomically, revokes every old session and logs the user in on the new device; endpoints are rate-limited and never reveal whether an account/email exists.
-- **Privacy & data**: versioned Terms/Privacy acceptance (re-asked when `LEGAL_VERSION` changes, with an in-app `/legal` notice), opt-in "last seen" (the timestamp is erased when disabled), active sessions list with per-device revoke (token and realtime socket invalidated immediately), full account export as JSON, and hourly retention cleanup of expired tokens and one-time codes.
-- **Chat requests (anti-spam)**: exact-username search, introduction message (1 per request), accept / decline / cancel, daily new-contact limits.
-- **1:1 real-time chat**: text messages, **voice notes** (record/upload/play), **pigeon stickers** (15 animations), replies with quote, emoji reactions, edit within 15 minutes, delete for everyone, read receipts (can be disabled), typing indicator, unread badges, "New messages" divider, history pagination, in-chat search API, **global message search**, **forwarding** to another conversation, **link previews** (server-side OpenGraph fetch with SSRF protection), bookmarks, pinned message, disappearing messages (5 min / 1 h / 24 h / 7 days), block & report.
-- **The pigeon**: adoption request/accept/decline/cancel, random name & personality (5), hunger that grows over time (read-time formula, no background process needed), feeding, spontaneous coos with personality- and hunger-specific phrases and hourly/daily caps, **look customisation** (9 plumages, 9 eye colours, 8 foods, 18 accessories across 5 zones) shared live by the couple and applied to every animation.
-- **Nest screen**: big animated pigeon, hunger bar, feed, "let the pigeon fly", full style editor with instant preview.
-- **In-app notifications**: toast (and browser Notification on web) for messages in other chats; Expo push tokens registered on native.
-- **Multilingual**: Italian (default) and English, switchable everywhere and synced to the account.
-- **Design**: same palette as the original (slate, iridescent neck green, violet, coral beak, sky background); single column on phones, centred app shell on desktop web.
+- **Chats**: 1:1 and groups (roles, invite links with QR). Text up to 4000 characters, photos, videos, files, voice notes, polls, pigeon stickers, replies, reactions, mentions, editing (15 minutes), deleting for everyone, forwarding, pinning, saved messages, disappearing messages, search, link previews. Sent, delivered and read marks, typing and last seen (opt-in).
+- **Works offline**: cached chats open without a network, and messages written offline leave by themselves later.
+- **Sealed letters**: opt-in, text-only 1:1 chats encrypted between two devices (X25519, HKDF, XChaCha20-Poly1305), with a safety number to compare. No independent expert has checked this encryption.
+- **The pigeon**: five personalities, life stages, hunger, and a shared level that never goes down. It makes sounds and gestures, never human sentences (`packages/shared/src/pigeon-voice.ts`). Levels unlock accessories, feathers, food and views; whatever a pigeon has worn stays available to it. Christmas things are for everybody from 1 December to 6 January.
+- **Postcards** that the pigeon really carries for 10 minutes to 24 hours, souvenirs, a diary, a small daily errand and two games with a weekly leaderboard.
+- **Accounts**: Argon2id passwords, ten one-time recovery codes, optional recovery email, list of devices, data export, account deletion, blocking and reporting.
+- **Italian and English**, light and dark. Italian texts are written so that nobody's gender is assumed (`apps/mobile/src/neutral.test.ts`).
 
-Not in this first pass (APIs/hooks are ready or easy to add): TOTP 2FA & trusted devices, Web Push (VAPID) for browsers, admin dashboard, mobile UI for chat search, presence/online status, horizontal scaling (Redis pub/sub).
+Not included: calls, multi-device sealed letters, running more than one server process.
 
 ---
 
@@ -97,7 +100,7 @@ Open `https://<DOMAIN>` (e.g. `https://62.83.165.102.sslip.io`) in the phone bro
 - **Android Chrome**: menu ⋮ → *Installa app* (or *Aggiungi a schermata Home*)
 - **iOS Safari**: Share → *Aggiungi a Home*
 
-It launches full-screen with the Pigeon icon (`manifest.json`, icons and a minimal service worker are served by Caddy). Notifications on the web work while the app is open (in-app toast + browser notification); background push needs the native build below.
+It launches full-screen with the Pigeon icon (`manifest.json`, icons and a minimal service worker are served by Caddy). Turn notifications on from the profile: they also arrive with the app closed. On iPhone that needs the app on the Home screen.
 
 **2. Quick test with Expo Go (Android + iOS)**
 
@@ -137,15 +140,14 @@ To point a build at another server/domain, change `EXPO_PUBLIC_API_URL` in `eas.
 
 ### OTA updates for the native app (EAS Update)
 
-Native builds subscribe to an EAS Update **channel** (`preview` for the sideloaded APK, `production` for store builds) with `runtimeVersion` = `appVersion` (`1.0.0`).
+Native builds listen to an EAS Update **channel** (`preview` for the APK, `production` for stores). `runtimeVersion` uses the `fingerprint` policy: an update reaches only the apps whose native part is identical, so it cannot crash an older binary.
 
-- **JS/UI-only change** (no new native modules): publish an over-the-air update — the installed app downloads it on next launch/foreground and offers a one-tap restart ("Nuova versione pronta: tocca per riavviare"):
+- **JS/UI-only change**: the installed app downloads it and offers a restart.
   ```bash
   cd apps/mobile
   npm run update:preview -- --message "what changed"
   ```
-  This bundles for `android, ios` and publishes to the `preview` branch (linked to the `preview` channel). The same command is `update:production` for the production channel.
-- **Native change** (new expo module, config plugin, permissions, SDK bump): bump `expo.version` in `app.json`, build a new binary (`npx eas-cli build -p android --profile preview`), reactivate the channel if needed (`npx eas-cli channel:edit preview --branch preview`). Builds with a different runtime version never receive the old update, so a broken OTA can't hit an incompatible binary.
+- **Native change** (Expo module, plugin, permission, SDK, icon): build and install a new APK (`npx eas-cli build -p android --profile preview`). Version 1 apps need a new APK too: no update can reach them.
 - The web/PWA is not affected by EAS Update: it is rebuilt and served by the VPS on every deploy.
 - Updates are checked in `apps/mobile/src/updates.tsx` (skipped on web and in dev mode).
 - **Pipeline**: `.github/workflows/ota.yml` publishes an OTA update on every push to `master` that touches `apps/mobile/**` or `packages/shared/**` (it runs typecheck first, and skips automatically if `apps/mobile/package.json` or `apps/mobile/app.json` changed, since that usually needs a new binary). Add an Expo access token (https://expo.dev/settings/access-tokens) as the repository secret `EXPO_TOKEN`.
@@ -172,9 +174,10 @@ Client → server: `focus { chatId }` (which chat is on screen, used to suppress
 ### Pigeon logic (no cron required)
 
 - **Hunger** is derived on read: `min(100, hunger + floor((now − hunger_updated_at) / 40 min) × 5)`.
-- **Feeding** removes 40 points and makes the pigeon say "nom" (at most once every 2 minutes, capped at 12 pigeon messages/day).
-- **Coos**: a 20 s server ticker checks active pigeons. Each has a deterministic gap per hunger band (60–80 min calm, 35–50 min hungry, 18–25 min desperate), capped at 2/hour and 6/day; feeding messages have a 5 min minimum gap and share the same hourly/daily caps. An atomic conditional `UPDATE … FOR UPDATE SKIP LOCKED` guarantees a single coo even with concurrent ticks.
-- **Expiry ticker** (10 s) flags disappearing messages and pushes `message:removed`; **hourly maintenance** deletes pigeon coos older than 30 days, expired rows, expired refresh tokens, and trims chats to 2000 messages (pigeon coos first).
+- **Feeding** removes 40 points.
+- **Coos**: a 20 s ticker checks the pigeons. The gap depends on hunger, personality and life stage, with at most 2 coos an hour and 6 a day. A pigeon that is out with a postcard, or in a blocked chat, stays quiet.
+- **Expiry ticker** (10 s) empties disappearing messages; **hourly maintenance** deletes coos older than 30 days, expired tokens and files nobody uses. Messages written by people are never trimmed.
+- **Levels** come from XP with daily caps (`packages/shared/src/v2.ts`). What each level unlocks is in `LOOK_LEVELS`, `UNLOCKABLE_ACCESSORIES` and `NEST_SCENERIES`; seasonal things are in `CHRISTMAS`.
 - **Style** is normalised server-side (unknown values fall back to defaults, max one accessory per zone). The app recolours Lottie JSON at runtime with `pipStyle()` from `@pigeon/shared` — the same function on native and web.
 
 ### Push notifications
@@ -191,13 +194,15 @@ Native push goes through the Expo Push API, so it needs a free Firebase project 
 4. **Build**: native config changes (notification icon, channel, Firebase config) need a new EAS build: `npx eas-cli build -p android --profile preview`. JS-only updates can still go through EAS Update.
 5. **In the app**: after login the app asks for notification permission once, creates the high-importance Android channel `default`, gets the Expo push token and binds it to the session via `POST /api/push/token`. If permission was previously denied, **Profile → Enable push notifications** retries.
 6. **Delivery**: the server sends to `https://exp.host/--/api/v2/push/send` for new messages and pigeon coos, respecting the profile preferences and skipping chats open in the foreground. It uses `channelId: "default"`, high priority, sound, and removes tokens that Expo reports as `DeviceNotRegistered`. Logs ticket errors (for example missing FCM credentials) to the server console.
-7. **Web / PWA**: with the tab visible, messages from other chats appear as a WhatsApp-style in-app banner (avatar, sender, preview, tap to open, close button). With the tab hidden, a system notification is shown through the service worker if permission was enabled in Profile. Background Web Push with the tab fully closed (VAPID) is not included yet.
+7. **Web / PWA**: with the tab visible, messages from other chats appear as a WhatsApp-style in-app banner (avatar, sender, preview, tap to open, close button). With the tab hidden, a system notification is shown through the service worker if permission was enabled in Profile. With the tab closed, Web Push delivers it; the server creates its own VAPID keys and keeps them in the database.
 
 Push delivery is best-effort: failures are logged and never block message delivery.
 
 ---
 
 ## API overview
+
+Apps send the header `X-Pigeon-Client: 2`. Without it the server answers like version 1: direct chats only, new kinds of message as plain text.
 
 All routes are under `/api`, JSON in/out, `Authorization: Bearer <accessToken>` on everything except auth routes. Errors are `{ "error": { "code": "chat.blocked", "message": "…" } }`; the app translates `code` into IT/EN.
 
@@ -228,22 +233,31 @@ All routes are under `/api`, JSON in/out, `Authorization: Bearer <accessToken>` 
 | `POST/DELETE /api/chats/:id/pin` | Pin / unpin (one per chat) |
 | `POST /api/chats/:id/disappearing` | Timer for new messages |
 | `POST/DELETE /api/chats/:id/block` · `POST /api/chats/:id/report` | Safety |
-| `POST /api/chats/:id/pigeon` | `request`, `accept`, `decline`, `cancel`, `feed`, `style` |
+| `POST /api/chats/:id/pigeon` | `request`, `accept`, `decline`, `cancel`, `feed`, `pet`, `style`, `scenery`, `rename` |
+| `GET /api/chats/:id/nest` · `/diary` · `POST /api/chats/:id/games/:game/score` | Nest, diary, games |
+| `POST /api/chats/group` · `PATCH /api/chats/:id/group` · `/members` · `/invite/reset` | Groups, members, roles, invite link |
+| `GET /api/invites/:code` · `POST /api/invites/:code/join` | Open and use a group invite |
+| `POST /api/media` · `GET /api/chats/:id/media` | Upload photos, videos and files · list them |
+| `POST /api/messages/:id/vote` · `/poll/close` | Polls |
+| `/api/secret…` | Sealed letters: requests and encrypted envelopes |
+| `/api/push/web…` | Web Push key and subscriptions |
 | `POST/DELETE /api/push/token` | Register / remove Expo push token |
 
-Limits enforced server-side: 20 messages / 10 s, 120 / hour (60 for accounts < 24 h), 300 / day, 5 new conversations / day (2 for new accounts), 5 login failures / 15 min per username (25 per IP), report flood limit, 1000-character messages.
+Limits enforced server-side: 20 messages / 10 s, 1000 / hour (300 for new accounts), 5000 / day, 5 new conversations / day (2 for new accounts), 5 login failures / 15 min per username (25 per IP), 4000 characters per message, a storage quota per person (`MEDIA_QUOTA_BYTES`).
 
 ---
 
 ## Tests & quality
 
 ```bash
-npm run typecheck                         # shared + server + mobile
-npm test                                  # shared domain tests + server unit tests (JWT, scrypt, limits)
-npm run test:e2e -w @pigeon/server        # 162 end-to-end checks: REST, WebSocket, pigeon ticker, expiry
+npm run typecheck                         # shared + server + app
+npm test                                  # unit tests: shared, server, app
+TEST_DATABASE_URL=postgres://… npm run test:integration -w @pigeon/server   # needs an empty throwaway Postgres
+npm run test:e2e -w @pigeon/server        # REST + WebSocket journey against a running server
 ```
 
-The e2e suite needs the dev database and API running (`docker compose up -d db`, `npm run dev:server`). It uses `docker exec pigeon-db-1 psql …` to backdate timestamps; override with `PIGEON_PSQL="psql <connection>"` and `PIGEON_API` if your setup differs. Run it with a short pigeon tick for fast results: `PIGEON_TICK_MS=2000 npm run dev:server`.
+The API e2e test needs the dev database and API running. It uses `docker exec pigeon-db-1 psql …` to move the clock; override with `PIGEON_PSQL` and `PIGEON_API`, and start the server with `PIGEON_TICK_MS=2000`.
+The browser tests are `apps/mobile/e2e/{home,chat,nest}.mjs`; each file starts with how to run it.
 
 ---
 
@@ -299,7 +313,7 @@ ssh root@SERVER_IP 'nano /opt/pigeon/.env'   # DOMAIN=203.0.113.10.sslip.io  (no
 deploy/deploy.sh root@SERVER_IP
 ```
 
-It uploads the project via tar-over-SSH (never touching `/opt/pigeon/.env`), then runs `docker compose -f docker-compose.prod.yml up -d --build`. The first build takes a few minutes (it also builds the Expo web bundle). Open `https://<DOMAIN>` — Caddy obtains the certificate on the first request, so allow a few seconds.
+It uploads the project via tar-over-SSH (never touching `/opt/pigeon/.env`), builds the new version while the old one keeps running, backs up the database and switches. `deploy/rollback.sh` on the server goes back. The first build takes a few minutes (it also builds the Expo web bundle). Open `https://<DOMAIN>` — Caddy obtains the certificate on the first request, so allow a few seconds.
 
 **4. Optional: auto-deploy on every push (GitHub Actions)**
 
@@ -326,8 +340,8 @@ Then add these repository secrets (Settings → Secrets and variables → Action
 ```bash
 ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml ps'
 ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml logs -f server'
-ssh root@SERVER_IP 'cd /opt/pigeon && docker compose -f docker-compose.prod.yml exec -T db pg_dump -U pigeon pigeon > /root/pigeon-backup.sql'
-# restore: docker compose ... exec -T db psql -U pigeon pigeon < /root/pigeon-backup.sql
+# every deploy leaves a backup in /opt/pigeon/backups; to go back to the version before:
+ssh -t root@SERVER_IP 'bash /opt/pigeon/deploy/rollback.sh'
 ```
 
 - The server `.env` (`/opt/pigeon/.env`) holds `DOMAIN`, `JWT_SECRET`, `DB_PASSWORD`, optionally `PIGEON_TICK_MS`, `CORS_ORIGINS` and `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` for recovery emails. It is never overwritten by deploys; keep a copy somewhere safe.
@@ -342,43 +356,15 @@ If you prefer to host the web app separately (e.g. on Netcup Webhosting while th
 ## Project structure
 
 ```
-package.json                 npm workspaces (packages/*, apps/*)
-docker-compose.yml           dev stack: Postgres 16 + API (port 4000)
-docker-compose.prod.yml      production stack: Postgres + API + Caddy (HTTPS + web app)
-deploy/
-  setup-vps.sh               one-time VPS bootstrap (Docker, UFW, /opt/pigeon/.env)
-  deploy.sh                  manual deploy from your computer over SSH
-  Caddyfile                  HTTPS, static web with SPA fallback, /api + /ws proxy
-.github/workflows/deploy.yml typecheck + tests, then auto-deploy to the VPS on push
-packages/shared/             Used by server AND app
-  src/constants.ts           limits, stickers, reactions, pigeon names/colours/foods/accessories
-  src/pigeon.ts              hunger, bands, coo phrases, style normalisation (pure, tested)
-  src/pip-style.ts           runtime Lottie recolouring / dressing (pure, tested)
-  src/types.ts               API + WebSocket payload types
-apps/server/
-  src/schema.ts              Postgres schema (applied idempotently on boot)
-  src/auth.ts                scrypt hashing, HS256 JWTs, refresh tokens, users
-  src/routes.ts              all REST endpoints + CORS + auth middleware
-  src/chat-service.ts        message mapping, chat state, home payload, search
-  src/pigeon-service.ts      adoption, feed, style, coo ticker, expiry, maintenance
-  src/events.ts              per-recipient WebSocket broadcasts
-  src/realtime.ts            WS connection hub + focus tracking
-  src/notifications.ts       message/pigeon push fan-out
-  src/push.ts                Expo Push API client
-  src/ratelimit.ts           in-memory sliding windows + login lockout
-  src/index.ts               server bootstrap, WS upgrade, timers, shutdown
-  test/e2e.mjs               end-to-end API/WS test
-apps/mobile/
-  app/                       Expo Router routes
-    login.tsx, register.tsx
-    (app)/(tabs)/home.tsx    dovecote: search, requests, conversations
-    (app)/(tabs)/profile.tsx profile, prefs, bookmarks, password, delete
-    (app)/chat/[id].tsx      chat: bubbles, stickers, actions, options
-    (app)/nest/[id].tsx      Pigeon nest: hunger, feed, fly, style editor
-  src/                       api client, auth, realtime, i18n IT/EN, toast,
-                             components (Pip, MessageBubble, Composer, …)
-  assets/lottie/             15 pigeon animations bundled in native binaries
-  public/lottie/             same files fetched lazily on web
+deploy/                      setup-vps.sh (once), deploy.sh, install.sh and remote-deploy.sh (on the server), rollback.sh, Caddyfile
+docs/                        UPGRADE, DESIGN, APP_FOUNDATION
+packages/shared/src/         used by server AND app: constants, v2 types and level tables, pigeon rules, pigeon-voice, pip-style
+apps/server/src/             routes-*.ts (REST), *-service.ts (rules), realtime.ts and events.ts (WebSocket), push.ts,
+                             media-store.ts, secret.ts, migrations/ (run once each, in order, at start)
+apps/mobile/app/             Expo Router screens
+apps/mobile/src/             chat, home, groups, nest, games, postcard, secret, settings, art, ui (building blocks),
+                             data (store, sync, outbox, offline cache), i18n (it/en)
+apps/mobile/e2e/             browser tests
 ```
 
 ## Credits

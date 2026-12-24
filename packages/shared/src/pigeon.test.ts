@@ -12,7 +12,9 @@ import {
   PIGEON_PERSONALITIES,
   PIGEON_PERSONALITY_PROFILES,
   PIGEON_STAGE_PROFILES,
+  ALL_LINES,
   pickSpeechPhrase,
+  pigeonVoice,
   speakGapSeconds,
   speechPhrases,
   pipStyle,
@@ -49,12 +51,27 @@ test('speak gaps are deterministic and hunger-dependent', () => {
   assert.ok(desperate >= 1080 && desperate <= 1500);
 });
 
-test('pigeon only coos', () => {
+test('pigeons make sounds and never talk', () => {
+  const seen = new Set<string>();
+  for (const [sound, it, en] of ALL_LINES) {
+    // Only letters that make up coo, cu-cuuu, grr, caaw, nom, gulp, zzz, frrr, mh, psst.
+    for (const word of sound.toLowerCase().split(/[^a-z]+/).filter(Boolean)) {
+      assert.match(word, /^(co+|cu+|gr+|ca+w?|a+h|nom|gulp|z+|fr+|mh|oh|psst|(coo)+)$/, sound);
+    }
+    assert.ok(it && en && !it.includes('\n') && it.length <= 60, it);
+    assert.ok(!seen.has(it), `twice: ${it}`);
+    seen.add(it);
+  }
+  const content = pickSpeechPhrase('lazy', 'content', () => 0);
+  assert.deepEqual(pigeonVoice(content, 'en'), { sound: '…coo', gesture: 'yawns and turns over' });
+  assert.deepEqual(pigeonVoice('coo. permesso. coo.', 'en'), { sound: 'coo. permesso. coo.', gesture: null });
+});
+
+test('every personality has something to say at every hunger', () => {
   for (const personality of ['grumpy', 'affectionate', 'chaotic', 'lazy', 'dramatic']) {
     for (const band of ['content', 'hungry', 'desperate'] as const) {
       const phrase = pickSpeechPhrase(personality, band, () => 0.5);
       assert.ok(speechPhrases(personality, band).includes(phrase));
-      assert.match(phrase.toLowerCase(), /^[a-z.\-!?~ ]+$/);
     }
   }
 });

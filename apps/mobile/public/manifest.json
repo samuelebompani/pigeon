@@ -1,14 +1,14 @@
 {
   "name": "Pigeon",
   "short_name": "Pigeon",
-  "description": "Chat private e un piccione condiviso da crescere insieme.",
+  "description": "Messaggi con gli amici e un piccione da crescere insieme.",
   "lang": "it",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#eef0f2",
-  "theme_color": "#4a6b83",
+  "background_color": "#F2F5F9",
+  "theme_color": "#F2F5F9",
   "icons": [
     {
       "src": "/icons/icon-192.png",

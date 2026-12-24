@@ -1,5 +1,7 @@
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
-import { lookup } from 'node:dns/promises';
+import { lookup as lookupCallback } from 'node:dns';
 import type { LinkPreview } from '@pigeon/shared';
 
 const MAX_BYTES = 300_000;
@@ -19,62 +21,67 @@ export function extractFirstUrl(text: string): string | null {
   }
 }
 
+const PRIVATE = new net.BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+  ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3],
+] as const) PRIVATE.addSubnet(network, prefix, 'ipv4');
+for (const [network, prefix] of [
+  ['::', 127], ['64:ff9b::', 96], ['100::', 64], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+] as const) PRIVATE.addSubnet(network, prefix, 'ipv6');
+
 /** True for addresses a server may safely fetch from (no LAN, loopback, link-local, metadata...). */
 export function isPublicAddress(address: string): boolean {
-  if (net.isIPv4(address)) {
-    const [a, b] = address.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && b === 168) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 192 && b === 0) return false;
-    if (a === 198 && (b === 18 || b === 19)) return false;
-    if (a >= 224) return false;
-    return true;
-  }
-  if (net.isIPv6(address)) {
-    const lower = address.toLowerCase();
-    if (lower === '::' || lower === '::1') return false;
-    if (lower.startsWith('fe80') || lower.startsWith('fc') || lower.startsWith('fd')) return false;
-    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isPublicAddress(mapped[1]);
-    return true;
-  }
-  return false;
+  const family = net.isIP(address);
+  if (family === 0) return false;
+  // BlockList also matches IPv4-mapped IPv6 addresses against the IPv4 rules.
+  return !PRIVATE.check(address, family === 4 ? 'ipv4' : 'ipv6');
 }
 
-async function assertPublicUrl(url: URL): Promise<void> {
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('unsupported protocol');
+/**
+ * DNS lookup that refuses private addresses. Used by the socket itself, so the address that
+ * was checked is the address that gets connected (no DNS rebinding in between).
+ */
+export const publicLookup: net.LookupFunction = (hostname, options, callback) => {
+  lookupCallback(hostname, { ...options, all: true }, (err, addresses) => {
+    if (err) return callback(err, '', 0);
+    if (addresses.length === 0 || addresses.some((entry) => !isPublicAddress(entry.address))) {
+      return callback(new Error('private address'), '', 0);
+    }
+    if (options.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+};
+
+/** Sockets skip the lookup for IP literals, so those are checked here. */
+export function assertPublicHost(url: URL): void {
   if (url.username || url.password) throw new Error('credentials in url');
-  const addresses = await lookup(url.hostname, { all: true, verbatim: true });
-  if (addresses.length === 0) throw new Error('host does not resolve');
-  for (const entry of addresses) {
-    if (!isPublicAddress(entry.address)) throw new Error('private address');
-  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) && !isPublicAddress(host)) throw new Error('private address');
 }
 
-async function readCapped(res: Response): Promise<string> {
-  if (!res.body) return '';
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+function get(url: URL): Promise<http.IncomingMessage> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('unsupported protocol');
+  assertPublicHost(url);
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === 'https:' ? https : http).get(url, {
+      lookup: publicLookup,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { accept: 'text/html,application/xhtml+xml', 'accept-encoding': 'identity', 'user-agent': 'Pigeon Link Preview' },
+    }, resolve);
+    request.on('error', reject);
+  });
+}
+
+async function readCapped(res: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
   let total = 0;
-  while (total < MAX_BYTES) {
-    const { done, value } = await reader.read();
-    if (done || !value) break;
-    chunks.push(value);
-    total += value.byteLength;
+  for await (const chunk of res as AsyncIterable<Buffer>) {
+    chunks.push(chunk);
+    total += chunk.length;
+    if (total >= MAX_BYTES) break; // leaving the loop destroys the response
   }
-  await reader.cancel().catch(() => undefined);
-  const merged = new Uint8Array(Math.min(total, MAX_BYTES));
-  let offset = 0;
-  for (const chunk of chunks) {
-    if (offset >= merged.length) break;
-    const slice = chunk.subarray(0, merged.length - offset);
-    merged.set(slice, offset);
-    offset += slice.byteLength;
-  }
-  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  return Buffer.concat(chunks).subarray(0, MAX_BYTES).toString('utf8');
 }
 
 function decodeEntities(value: string): string {
@@ -86,11 +93,11 @@ function decodeEntities(value: string): string {
       const key = entity.toLowerCase();
       if (key.startsWith('#x')) {
         const code = Number.parseInt(key.slice(2), 16);
-        return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+        return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
       }
       if (key.startsWith('#')) {
         const code = Number.parseInt(key.slice(1), 10);
-        return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+        return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
       }
       return named[key] ?? whole;
     })
@@ -103,19 +110,27 @@ export function parseLinkPreview(
   html: string,
   pageUrl: string,
 ): Omit<LinkPreview, 'url'> | null {
-  const meta = (property: string): string | null => {
-    const patterns = [
-      new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']*)["']`, 'i'),
-      new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${property}["']`, 'i'),
-    ];
-    for (const pattern of patterns) {
-      const match = html.match(pattern);
-      if (match?.[1]) return decodeEntities(match[1]);
+  // The page comes from a stranger and this runs on the only thread, so every step here must stay linear:
+  // no pattern may look for something far away again and again.
+  const found = new Map<string, string>();
+  for (const [tag] of html.matchAll(/<meta\b[^<>]{0,4000}>/gi)) {
+    let key = '';
+    let content = '';
+    for (const [, name, double, single] of tag.matchAll(/\b(property|name|content)\s{0,5}=\s{0,5}(?:"([^"]*)"|'([^']*)')/gi)) {
+      if (name.toLowerCase() === 'content') content = double ?? single ?? '';
+      else key ||= (double ?? single ?? '').toLowerCase();
     }
-    return null;
+    if (key && content && !found.has(key)) found.set(key, content);
+  }
+  const meta = (property: string): string | null => {
+    const content = found.get(property);
+    return content ? decodeEntities(content.slice(0, 2000)) || null : null;
   };
 
-  const rawTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  const titleTag = /<title(?=[\s>])[^<>]{0,1000}>/i.exec(html);
+  const afterTitle = titleTag ? html.slice(titleTag.index + titleTag[0].length, titleTag.index + titleTag[0].length + 2000) : '';
+  const titleEnd = afterTitle.search(/<\/title/i);
+  const rawTitle = titleEnd > 0 ? afterTitle.slice(0, titleEnd) : null;
   const title = meta('og:title') ?? (rawTitle ? decodeEntities(rawTitle) : null);
   const description = meta('og:description') ?? meta('description');
   const siteName = meta('og:site_name');
@@ -145,21 +160,17 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | nu
     return null;
   }
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    await assertPublicUrl(url);
-    const res = await fetch(url, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': 'Pigeon Link Preview' },
-    });
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
+    const res = await get(url);
+    const status = res.statusCode ?? 0;
+    const contentType = res.headers['content-type'] ?? '';
+    const isHtml = contentType.includes('text/html') || contentType.includes('application/xhtml');
+    if (status < 200 || status >= 300 || !isHtml) {
+      res.destroy();
+      const location = status >= 300 && status < 400 ? res.headers.location : undefined;
       if (!location) return null;
       url = new URL(location, url);
       continue;
     }
-    if (!res.ok) return null;
-    const contentType = res.headers.get('content-type') ?? '';
-    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) return null;
     const html = await readCapped(res);
     const parsed = parseLinkPreview(html, url.toString());
     return parsed ? { url: url.toString(), ...parsed } : null;

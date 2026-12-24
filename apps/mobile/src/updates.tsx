@@ -1,51 +1,74 @@
-import { useEffect, useRef } from 'react';
-import { AppState, Platform } from 'react-native';
-import * as Updates from 'expo-updates';
-import { useToast } from './toast';
+import { useEffect } from 'react';
+import { Platform } from 'react-native';
+import { sync } from './data/client';
 import { useI18n } from './i18n';
+import { onAppVisible } from './lifecycle';
+import { getUpdates } from './native-modules';
+import { useToast } from './toast';
+import { isTyping } from './typing-guard';
+
+const CHECK_EVERY_MS = 30 * 60_000;
 
 /**
- * EAS Update (OTA): when the app starts or returns to the foreground, check for a
- * newer JS bundle for this native build's runtime version, download it and offer
- * a one-tap restart. Native-module changes still require a new build.
- * Runs on cold start and whenever the app returns to the foreground (native only).
+ * Over-the-air updates. A new bundle is downloaded quietly and used from the next cold start. The app never
+ * restarts by itself: it offers a restart, waits while somebody is typing, and saves drafts first.
  */
 export function OtaUpdater() {
   const { showToast } = useToast();
   const { t } = useI18n();
-  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (Platform.OS === 'web' || __DEV__ || !Updates.isEnabled) return;
+    const Updates = Platform.OS === 'web' || __DEV__ ? null : getUpdates();
+    if (!Updates?.isEnabled) return;
+    let busy = false;
+    let ready = false;
+    let lastCheck = 0;
+    let waiting: ReturnType<typeof setInterval> | null = null;
 
-    const check = async () => {
-      if (busyRef.current) return;
-      busyRef.current = true;
+    const restart = async () => {
+      if (isTyping()) return; // the offer comes back at the next opening
       try {
-        const result = await Updates.checkForUpdateAsync();
-        if (!result.isAvailable) return;
-        const fetched = await Updates.fetchUpdateAsync();
-        if (fetched.isNew) {
-          showToast(t('updates.ready'), {
-            tone: 'success',
-            duration: 8000,
-            onPress: () => {
-              void Updates.reloadAsync();
-            },
-          });
-        }
+        await sync.flush();
+        await Updates.reloadAsync();
       } catch {
-        // offline or update server unreachable: retried on next foreground
+        // it will be used at the next start anyway
+      }
+    };
+    const offer = () => {
+      if (isTyping()) return false;
+      showToast(t('updates.ready'), { tone: 'success', duration: 8000, onPress: () => void restart() });
+      return true;
+    };
+    const offerWhenQuiet = () => {
+      if (waiting || offer()) return;
+      waiting = setInterval(() => {
+        if (!offer()) return;
+        if (waiting) clearInterval(waiting);
+        waiting = null;
+      }, 15_000);
+    };
+    const check = async () => {
+      if (busy || Date.now() - lastCheck < CHECK_EVERY_MS) return;
+      busy = true;
+      lastCheck = Date.now();
+      try {
+        if (!ready && (await Updates.checkForUpdateAsync()).isAvailable) ready = (await Updates.fetchUpdateAsync()).isNew;
+        if (ready) offerWhenQuiet();
+      } catch {
+        // offline, or the update server is unreachable: tried again later
       } finally {
-        busyRef.current = false;
+        busy = false;
       }
     };
 
     void check();
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void check();
+    const stop = onAppVisible((visible) => {
+      if (visible) void check();
     });
-    return () => sub.remove();
+    return () => {
+      stop();
+      if (waiting) clearInterval(waiting);
+    };
   }, [showToast, t]);
 
   return null;

@@ -12,8 +12,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatListTime } from './format';
 import { useI18n } from './i18n';
-import { colors, fonts, radius, shadow } from './theme';
-import { Avatar } from './components/Avatar';
+import { haptic } from './haptics';
+import { fonts, makeStyles, useTheme } from './theme';
+import { Avatar } from './ui/Avatar';
+import { NATIVE_DRIVER, useReducedMotion, useWide } from './ui/hooks';
+
+/** Back, the name and the buttons of a screen stay free: this is how tall its header is. */
+const HEADER = 60;
+/** Wide windows: at the foot of the chat list, right of the tabs (TabsShell, TwoPane). */
+const LIST_LEFT = 84;
+const LIST_WIDTH = 360;
 
 type ToastTone = 'default' | 'error' | 'success';
 
@@ -32,6 +40,7 @@ export type InAppNotificationInput = {
   body: string;
   avatarEmoji: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   isPigeon?: boolean;
   sentAt?: string;
   onPress?: () => void;
@@ -43,9 +52,13 @@ type ToastValue = {
   showToast: (message: string, options?: ToastOptions) => void;
   showNotification: (notification: InAppNotificationInput) => void;
   dismissNotification: (id?: number) => void;
+  /** The chat is on screen now: its banner has nothing left to say. */
+  dismissChat: (chatId: number) => void;
 };
 
 const ToastContext = createContext<ToastValue | null>(null);
+/** What to show, for the hosts inside modals; `claim` makes one of them the only host. */
+const ToastHostContext = createContext<{ toast: Toast | null; dismiss: () => void; claim: () => () => void } | null>(null);
 const BANNER_DURATION_MS = 5200;
 const BANNER_QUEUE_MAX = 3;
 
@@ -55,10 +68,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const counter = useRef(0);
+  const [modals, setModals] = useState(0);
+  const claim = useCallback(() => {
+    setModals((n) => n + 1);
+    return () => setModals((n) => n - 1);
+  }, []);
 
   const showToast = useCallback((message: string, options: ToastOptions = {}) => {
     counter.current += 1;
     const id = counter.current;
+    if (options.tone === 'error') haptic('error');
     setToast({ message, ...options, id });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => {
@@ -72,6 +91,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       if (id === undefined) return current.slice(1);
       return current.filter((banner) => banner.id !== id);
     });
+  }, []);
+
+  const dismissChat = useCallback((chatId: number) => {
+    setBanners((current) => (current.some((b) => b.chatId === chatId) ? current.filter((b) => b.chatId !== chatId) : current));
   }, []);
 
   const showNotification = useCallback((notification: InAppNotificationInput) => {
@@ -105,38 +128,60 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, [activeBanner]);
 
   const value = useMemo(
-    () => ({ showToast, showNotification, dismissNotification }),
-    [showToast, showNotification, dismissNotification],
+    () => ({ showToast, showNotification, dismissNotification, dismissChat }),
+    [showToast, showNotification, dismissNotification, dismissChat],
   );
+
+  const dismissToast = useCallback(() => setToast(null), []);
+  const host = useMemo(() => ({ toast, dismiss: dismissToast, claim }), [toast, dismissToast, claim]);
 
   return (
     <ToastContext.Provider value={value}>
-      {children}
+      <ToastHostContext.Provider value={host}>{children}</ToastHostContext.Provider>
       <OverlayHost
-        toast={toast}
+        toast={modals > 0 ? null : toast}
         banner={activeBanner}
-        onDismissToast={() => setToast(null)}
+        onDismissToast={dismissToast}
         onDismissBanner={(id) => dismissNotification(id)}
       />
     </ToastContext.Provider>
   );
 }
 
+/** Put it last inside a <Modal>: a modal is a window of its own and hides the messages of the app under it. */
+export function ModalToasts({ open = true, belowHeader = false }: {
+  /** False while the modal closes: the note then belongs to the screen under it. */
+  open?: boolean;
+  /** For full-screen modals with buttons along the top. */
+  belowHeader?: boolean;
+}) {
+  const host = useContext(ToastHostContext);
+  const claim = host?.claim;
+  useEffect(() => (open ? claim?.() : undefined), [open, claim]);
+  return host && open ? <OverlayHost place={belowHeader ? 'header' : 'top'} toast={host.toast} banner={null} onDismissToast={host.dismiss} onDismissBanner={() => undefined} /> : null;
+}
+
 function OverlayHost({
+  place = 'screen',
   toast,
   banner,
   onDismissToast,
   onDismissBanner,
 }: {
+  place?: 'screen' | 'header' | 'top';
   toast: Toast | null;
   banner: Banner | null;
   onDismissToast: () => void;
   onDismissBanner: (id: number) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const styles = useStyles();
+  const wide = useWide();
   if (!toast && !banner) return null;
+  const where = place === 'screen' && wide ? { left: LIST_LEFT, width: LIST_WIDTH, right: undefined, bottom: 14 }
+    : { top: insets.top + 8 + (place === 'top' ? 0 : HEADER) };
   return (
-    <View pointerEvents="box-none" style={[styles.host, { top: insets.top + 8 }]}>
+    <View pointerEvents="box-none" style={[styles.host, where]} testID="toasts">
       {banner ? (
         <NotificationBanner key={banner.id} banner={banner} onDismiss={() => onDismissBanner(banner.id)} />
       ) : null}
@@ -147,19 +192,22 @@ function OverlayHost({
 
 function NotificationBanner({ banner, onDismiss }: { banner: Banner; onDismiss: () => void }) {
   const { t, locale } = useI18n();
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const reduced = useReducedMotion();
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     anim.setValue(0);
     Animated.timing(anim, {
       toValue: 1,
-      duration: 240,
+      duration: reduced ? 0 : 240,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
+      useNativeDriver: NATIVE_DRIVER,
     }).start();
-  }, [anim]);
+  }, [anim, reduced]);
 
-  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [-96, 0] });
+  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] });
 
   return (
     <Animated.View
@@ -180,7 +228,7 @@ function NotificationBanner({ banner, onDismiss }: { banner: Banner; onDismiss: 
         accessibilityRole="button"
         accessibilityLabel={`${banner.title}: ${banner.body}`}
       >
-        <Avatar emoji={banner.avatarEmoji} color={banner.avatarColor} size={44} />
+        <Avatar emoji={banner.avatarEmoji} color={banner.avatarColor} url={banner.avatarUrl} size={44} />
         <View style={styles.bannerText}>
           <View style={styles.bannerTop}>
             <Text style={styles.bannerTitle} numberOfLines={1}>
@@ -209,8 +257,10 @@ function NotificationBanner({ banner, onDismiss }: { banner: Banner; onDismiss: 
 }
 
 function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }) {
-  const background =
-    toast.tone === 'error' ? colors.red : toast.tone === 'success' ? colors.greenStrong : colors.textStrong;
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const [background, color] = toast.tone === 'error' ? [colors.red, colors.onDanger]
+    : toast.tone === 'success' ? [colors.green, colors.onPrimary] : [colors.toast, colors.onToast];
   return (
     <Pressable
       accessibilityRole="button"
@@ -220,7 +270,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
       }}
       style={[styles.toast, { backgroundColor: background }]}
     >
-      <Text style={styles.toastText}>{toast.message}</Text>
+      <Text style={[styles.toastText, { color }]} accessibilityLiveRegion="polite">{toast.message}</Text>
     </Pressable>
   );
 }
@@ -231,7 +281,7 @@ export function useToast(): ToastValue {
   return ctx;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, radius, shadow }) => ({
   host: {
     position: 'absolute',
     left: 0,
@@ -248,10 +298,10 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.white,
+    backgroundColor: colors.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: 'rgba(29, 39, 49, 0.06)',
+    borderColor: colors.border,
     paddingVertical: 10,
     paddingLeft: 10,
     paddingRight: 8,
@@ -299,10 +349,9 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
   toastText: {
-    color: colors.white,
     fontFamily: fonts.medium,
     fontSize: 14,
     lineHeight: 20,
     textAlign: 'center',
   },
-});
+}));

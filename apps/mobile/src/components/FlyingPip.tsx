@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Animated, Keyboard, StyleSheet, View } from 'react-native';
 import {
   behaviourProfile,
@@ -6,6 +6,10 @@ import {
   type PigeonLifeStage,
   type PigeonStyle,
 } from '@pigeon/shared';
+import { CarryItem, type CarryKind } from '../art/icons';
+import { easingFor, flightCurve, walkCurve, type Curve, type Point, type Pose } from '../art/flight-plan';
+import { useAppVisible } from '../lifecycle';
+import { NATIVE_DRIVER, useReducedMotion } from '../ui/hooks';
 import { Pip } from './Pip';
 
 const BIRD_SIZE = 80;
@@ -15,8 +19,6 @@ const BASE_DOVECOTE_WIDTH = 58;
 export type PerchRect = { x: number; y: number; width: number; height: number };
 
 type Bounds = { minX: number; maxX: number; minY: number; maxY: number; width: number; height: number };
-type Point = { x: number; y: number };
-type Pose = Point & { scale: number; rotate: number };
 type GroundAction = 'peck' | 'walk' | 'idle' | 'coo' | 'happy' | 'hop' | 'read' | 'sleep' | 'dance' | 'sad' | 'skate' | 'eat';
 
 function randomBetween(min: number, max: number): number {
@@ -27,15 +29,52 @@ function pickOne<T>(list: T[]): T {
   return list[Math.floor(Math.random() * list.length)];
 }
 
-function easeInOut(t: number): number {
-  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-}
+const CARRY_SIZE = 26;
+
+export type DeliverOptions = {
+  /** What it holds on the way. Default: 'postcard'. */
+  carry?: CarryKind | null;
+  duration?: number;
+  /** Default true. False: it flies out of sight, and comes back when `away` turns false (or after a moment). */
+  returnHome?: boolean;
+};
+
+export type FlyingPipHandle = {
+  /**
+   * Flies from one place to another, in the coordinates of the overlay (the middle of the bird).
+   * `from` null: from where it is now. Resolves at the arrival: false when the flight was interrupted.
+   */
+  deliver: (from: Point | null, to: Point, options?: DeliverOptions) => Promise<boolean>;
+  /** Starts a free flight now, like a new `trigger`. */
+  fly: () => void;
+  /** Goes straight back to the roof. */
+  cancel: () => void;
+};
+
+export type FlyingPipProps = {
+  active: boolean;
+  style?: Partial<PigeonStyle> | null;
+  trigger?: number;
+  dovecote?: PerchRect | null;
+  area?: PerchRect | null;
+  personality?: string | null;
+  hunger?: number;
+  stage?: PigeonLifeStage | null;
+  /** Held in the beak for as long as it is set. */
+  carry?: CarryKind | null;
+  /** Out on an errand or a delivery: the roof is empty. When it turns false, Pip flies back in. */
+  away?: boolean;
+  ref?: React.Ref<FlyingPipHandle>;
+};
 
 /**
  * The chat pigeon: it perches on the dovecote roof next to its name and, from
  * time to time, leaves for a flight around the messages and comes back.
  * Port of the pigeon-php flight logic: free roam, ground stops (peck, walk,
  * coo, idle...), short dashes and animated turns.
+ *
+ * Every leg is computed once and handed to the native driver, so JavaScript does nothing while Pip is in the air.
+ * With the app in the background, or with reduced motion, it just sits on the roof.
  */
 export function FlyingPip({
   active,
@@ -46,16 +85,10 @@ export function FlyingPip({
   personality,
   hunger,
   stage,
-}: {
-  active: boolean;
-  style?: Partial<PigeonStyle> | null;
-  trigger?: number;
-  dovecote?: PerchRect | null;
-  area?: PerchRect | null;
-  personality?: string | null;
-  hunger?: number;
-  stage?: PigeonLifeStage | null;
-}) {
+  carry = null,
+  away = false,
+  ref,
+}: FlyingPipProps) {
   const xAnim = useRef(new Animated.Value(0)).current;
   const yAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(PERCH_SCALE)).current;
@@ -65,9 +98,19 @@ export function FlyingPip({
   const [speed, setSpeed] = useState(1);
   const [facing, setFacingState] = useState<1 | -1>(1);
   const [ready, setReady] = useState(false);
+  const [delivery, setDelivery] = useState<CarryKind | null>(null);
+  const [gone, setGone] = useState(away);
+  const visible = useAppVisible();
+  const reduced = useReducedMotion();
+  const lively = active && visible && !reduced;
 
   const facingRef = useRef<1 | -1>(1);
   const flyingRef = useRef(false);
+  const awayRef = useRef(away);
+  const wasAwayRef = useRef(away);
+  const comeBackRef = useRef<(() => void) | null>(null);
+  const deliverRef = useRef<FlyingPipHandle['deliver'] | null>(null);
+  const cancelRef = useRef<(() => void) | null>(null);
   const dovecoteRef = useRef<PerchRect | null>(dovecote ?? null);
   const areaRef = useRef<PerchRect | null>(area ?? null);
   const styleRef = useRef(style);
@@ -85,6 +128,7 @@ export function FlyingPip({
   personalityRef.current = personality ?? null;
   stageRef.current = stage ?? 'adult';
   hungerRef.current = hunger ?? 0;
+  awayRef.current = away;
 
   const rotate = rotateAnim.interpolate({ inputRange: [-360, 360], outputRange: ['-360deg', '360deg'] });
 
@@ -130,8 +174,21 @@ export function FlyingPip({
     if (trigger > 0) startFlightRef.current?.();
   }, [trigger]);
 
+  useImperativeHandle(ref, () => ({
+    deliver: (from, to, options) => deliverRef.current?.(from, to, options) ?? Promise.resolve(false),
+    fly: () => startFlightRef.current?.(),
+    cancel: () => cancelRef.current?.(),
+  }), []);
+
   useEffect(() => {
-    if (!active) {
+    if (away === wasAwayRef.current) return;
+    wasAwayRef.current = away;
+    if (!away && comeBackRef.current) comeBackRef.current();
+    else setGone(away);
+  }, [away]);
+
+  useEffect(() => {
+    if (!lively) {
       flyingRef.current = false;
       startFlightRef.current = null;
       turnDoneRef.current?.();
@@ -139,10 +196,14 @@ export function FlyingPip({
     }
 
     let disposed = false;
+    let current: Promise<void> = Promise.resolve();
     let autoTimer: ReturnType<typeof setTimeout> | null = null;
     const pending = new Set<() => void>();
 
+    let here: Pose = homePose() ?? { x: 0, y: 0, scale: PERCH_SCALE, rotate: 0 };
+
     const place = (pose: Pose) => {
+      here = pose;
       xAnim.setValue(pose.x);
       yAnim.setValue(pose.y);
       scaleAnim.setValue(pose.scale);
@@ -173,32 +234,33 @@ export function FlyingPip({
       pending.add(cancel);
     });
 
-    const animate = (duration: number, step: (t: number) => void): Promise<boolean> => new Promise((resolve) => {
+    /** Follows a curve without any work per frame in JavaScript. Ends at curve(1). */
+    const animate = (duration: number, curve: Curve): Promise<boolean> => new Promise((resolve) => {
       if (disposed) {
         resolve(false);
         return;
       }
+      const from = here;
+      const to = curve(1);
       const start = Date.now();
-      let raf = 0;
       let settled = false;
+      const flight = Animated.parallel(([[xAnim, 'x'], [yAnim, 'y'], [scaleAnim, 'scale'], [rotateAnim, 'rotate']] as const).map(([value, key]) => (
+        Animated.timing(value, { ...easingFor(from, curve, key), duration, useNativeDriver: NATIVE_DRIVER, isInteraction: false })
+      )));
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
-        cancelAnimationFrame(raf);
         pending.delete(cancel);
+        // The native side has the real position; this is where the bird was on its curve.
+        here = ok ? to : curve(Math.min(1, (Date.now() - start) / duration));
         resolve(ok && !disposed);
       };
-      const cancel = () => finish(false);
-      pending.add(cancel);
-      step(0);
-      const tick = () => {
-        if (settled) return;
-        const raw = (Date.now() - start) / Math.max(1, duration);
-        step(Math.min(1, raw));
-        if (raw >= 1) finish(true);
-        else raf = requestAnimationFrame(tick);
+      const cancel = () => {
+        finish(false);
+        flight.stop();
       };
-      raf = requestAnimationFrame(tick);
+      pending.add(cancel);
+      flight.start(({ finished }) => finish(finished));
     });
 
     const turnBird = (nextFacing: 1 | -1, pos: Point | null, scale: number): Promise<boolean> => {
@@ -269,41 +331,8 @@ export function FlyingPip({
       bounds: Bounds,
       options: { scaleFrom: number; scaleTo: number; bend?: number; lift?: number; duration: number },
     ): Promise<boolean> => {
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      const nx = -dy / dist;
-      const ny = dx / dist;
-      const bend = options.bend ?? randomBetween(-0.26, 0.26);
-      const lift = options.lift ?? -randomBetween(0.04, 0.2) * Math.min(dist, 240);
-      const c1 = { x: from.x + dx * 0.34 + nx * bend * dist, y: from.y + dy * 0.34 + ny * bend * dist + lift };
-      const c2 = { x: from.x + dx * 0.66 - nx * bend * dist * 0.55, y: from.y + dy * 0.66 - ny * bend * dist * 0.55 + lift * 0.75 };
-      const minX = Math.min(bounds.minX, from.x, to.x);
-      const maxX = Math.max(bounds.maxX, from.x, to.x);
-      const minY = Math.min(bounds.minY, from.y, to.y);
-      const maxY = Math.max(bounds.maxY, from.y, to.y);
-      const pad = 6;
-      const facingNow = facingRef.current;
-
-      return animate(options.duration, (t) => {
-        const et = easeInOut(t);
-        const rest = 1 - et;
-        const x = rest ** 3 * from.x + 3 * rest ** 2 * et * c1.x + 3 * rest * et ** 2 * c2.x + et ** 3 * to.x;
-        const y = rest ** 3 * from.y + 3 * rest ** 2 * et * c1.y + 3 * rest * et ** 2 * c2.y + et ** 3 * to.y;
-        const tx = 3 * rest ** 2 * (c1.x - from.x) + 6 * rest * et * (c2.x - c1.x) + 3 * et ** 2 * (to.x - c2.x);
-        const ty = 3 * rest ** 2 * (c1.y - from.y) + 6 * rest * et * (c2.y - c1.y) + 3 * et ** 2 * (to.y - c2.y);
-        const slope = Math.atan2(ty, Math.max(24, Math.abs(tx))) * (180 / Math.PI);
-        const rot = t <= 0 || t >= 1 ? 0 : Math.max(-14, Math.min(14, slope * 0.5)) * facingNow;
-        place({
-          x: Math.max(minX - pad, Math.min(maxX + pad, x)),
-          y: Math.max(minY - pad, Math.min(maxY + pad, y)),
-          scale: options.scaleFrom + (options.scaleTo - options.scaleFrom) * et,
-          rotate: rot,
-        });
-      }).then((ok) => {
-        if (ok) place({ x: to.x, y: to.y, scale: options.scaleTo, rotate: 0 });
-        return ok;
-      });
+      place({ ...from, scale: options.scaleFrom, rotate: 0 });
+      return animate(options.duration, flightCurve(from, to, bounds, { ...options, facing: facingRef.current }));
     };
 
     const launchTo = async (from: Point, target: Point, bounds: Bounds, options: { duration?: number } = {}): Promise<boolean> => {
@@ -383,18 +412,9 @@ export function FlyingPip({
       setSpeed(randomBetween(1.05, 1.35));
       const walkDistance = Math.abs(targetX - from.x);
       const duration = Math.max(700, (walkDistance / randomBetween(60, 88)) * 1000);
-      const startX = from.x;
-      const y = from.y;
-      const facingNow = facingRef.current;
-      const moved = await animate(duration, (t) => {
-        const bob = t <= 0 || t >= 1 ? 0 : Math.abs(Math.sin(t * Math.PI * 2)) * 1.3;
-        const tilt = t <= 0 || t >= 1 ? 0 : Math.sin(t * Math.PI) * 1.4 * facingNow;
-        place({ x: startX + (targetX - startX) * t, y: y - bob, scale: 1, rotate: tilt });
-      });
-      if (!moved) return null;
-      const target = { x: targetX, y };
-      place({ ...target, scale: 1, rotate: 0 });
-      return target;
+      const target = { x: targetX, y: from.y };
+      place({ ...from, scale: 1, rotate: 0 });
+      return (await animate(duration, walkCurve(from, targetX, facingRef.current))) ? target : null;
     };
 
     const groundWeights = (): Record<GroundAction, number> => {
@@ -674,37 +694,98 @@ export function FlyingPip({
       }, nextFlightDelay());
     };
 
-    const start = () => {
-      if (disposed || flyingRef.current) return;
-      const bounds = getFlightBounds();
-      const home = homePose();
-      if (!bounds || !home) {
-        scheduleNext();
-        return;
-      }
-      if (autoTimer) {
-        clearTimeout(autoTimer);
-        autoTimer = null;
-      }
+    /** Interrupts what Pip is doing. Resolves when it is ready for something else. */
+    const interrupt = (): Promise<void> => {
+      [...pending].forEach((cancel) => cancel());
+      return current;
+    };
+
+    /** Runs one story and then settles on the roof, unless another story took over. */
+    const perform = (story: () => Promise<unknown>) => {
+      if (autoTimer) clearTimeout(autoTimer);
+      autoTimer = null;
       flyingRef.current = true;
-      autoFlightsRef.current += 1;
-      place(home);
-      setAnimation('idle');
-      setSpeed(1);
-      void (async () => {
-        try {
-          await runEpisode(bounds, home);
-        } catch {
-          // Interrupted flight: fall through and put Pip back on the roof.
-        }
-        if (disposed) return;
+      const mine = story().then(() => undefined, () => undefined);
+      current = mine;
+      void mine.then(() => {
+        if (disposed || current !== mine) return;
         flyingRef.current = false;
+        setDelivery(null);
         const perch = homePose();
         if (perch) place(perch);
         setAnimation('idle');
         setSpeed(1);
         scheduleNext();
-      })();
+      });
+    };
+
+    const start = () => {
+      if (disposed || flyingRef.current) return;
+      const bounds = getFlightBounds();
+      const home = homePose();
+      if (!bounds || !home || awayRef.current) {
+        scheduleNext();
+        return;
+      }
+      autoFlightsRef.current += 1;
+      setGone(false);
+      place(home);
+      setAnimation('idle');
+      setSpeed(1);
+      perform(() => runEpisode(bounds, home));
+    };
+
+    /** In from the right edge, back to the roof. */
+    const flyIn = async (): Promise<boolean> => {
+      const bounds = getFlightBounds();
+      const home = homePose();
+      setGone(false);
+      if (!bounds || !home) return false;
+      const edge = { x: bounds.maxX + BIRD_SIZE, y: bounds.minY + bounds.height * 0.3 };
+      setFacing(-1);
+      setAnimation('fly');
+      place({ ...edge, scale: 1, rotate: 0 });
+      return flyTo(edge, home, bounds, { scaleTo: home.scale, pace: 230 });
+    };
+
+    comeBackRef.current = () => {
+      void interrupt().then(() => {
+        if (!disposed && !awayRef.current) perform(flyIn);
+      });
+    };
+    cancelRef.current = () => {
+      void interrupt();
+    };
+    deliverRef.current = async (from, to, options = {}) => {
+      await interrupt();
+      const bounds = getFlightBounds();
+      if (disposed || !bounds) return false;
+      const corner = (point: Point): Point => ({ x: point.x - BIRD_SIZE / 2, y: point.y - BIRD_SIZE / 2 });
+      return new Promise<boolean>((resolve) => {
+        perform(async () => {
+          let arrived = false;
+          try {
+            setGone(false);
+            setDelivery(options.carry === undefined ? 'postcard' : options.carry);
+            const startAt = from ? corner(from) : { x: here.x, y: here.y };
+            const target = corner(to);
+            arrived = await flyTo(startAt, target, bounds, { scaleFrom: from ? 1 : here.scale, duration: options.duration });
+            setDelivery(null);
+            resolve(arrived);
+            if (!arrived) return;
+            const home = homePose();
+            if (options.returnHome !== false) {
+              if (home) await flyTo(target, home, bounds, { scaleTo: home.scale, pace: 230 });
+              return;
+            }
+            setGone(true);
+            // The caller has a moment to say that Pip is away; otherwise it was only a short trip.
+            if ((await wait(2500)) && !awayRef.current) await flyIn();
+          } finally {
+            resolve(arrived);
+          }
+        });
+      });
     };
 
     startFlightRef.current = start;
@@ -718,15 +799,25 @@ export function FlyingPip({
       turnDoneRef.current?.();
       flyingRef.current = false;
       startFlightRef.current = null;
+      comeBackRef.current = null;
+      deliverRef.current = null;
+      cancelRef.current = null;
+      [xAnim, yAnim, scaleAnim, rotateAnim].forEach((value) => value.stopAnimation());
+      const perch = homePose();
+      if (perch) place(perch);
+      setGone(awayRef.current);
+      setDelivery(null);
       setAnimation('idle');
       setSpeed(1);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  }, [lively]);
+
+  const held = delivery ?? carry;
 
   return (
     <View pointerEvents="none" style={styles.overlay}>
-      {active && ready ? (
+      {active && ready && !gone ? (
         <Animated.View
           style={[
             styles.bird,
@@ -748,7 +839,10 @@ export function FlyingPip({
               onDone={handlePipDone}
               size={BIRD_SIZE}
               style={style}
+              stage={stage}
+              priority={10}
             />
+            {held && animation !== 'turn' ? <View style={styles.carry}><CarryItem kind={held} size={CARRY_SIZE} /></View> : null}
           </View>
         </Animated.View>
       ) : null}
@@ -757,6 +851,8 @@ export function FlyingPip({
 }
 
 const styles = StyleSheet.create({
+  // Just under the beak.
+  carry: { position: 'absolute', left: BIRD_SIZE * 0.86 - CARRY_SIZE / 2, top: BIRD_SIZE * 0.38 - CARRY_SIZE / 4 },
   overlay: {
     position: 'absolute',
     top: 0,

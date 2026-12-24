@@ -11,6 +11,17 @@ import {
   type AdminStats,
 } from '@pigeon/shared';
 import { one, query } from './db';
+import { freeDiskBytes } from './media';
+
+/** Pigeon 2 counters, next to the v1 shape the dashboard already knows. */
+export type AdminExtras = {
+  groups: { total: number; members: number };
+  media: { files: number; bytes: number; freeBytes: number };
+  polls: number;
+  postcards: number;
+  secretChats: number;
+  webPush: number;
+};
 
 /**
  * Aggregated, anonymised statistics for the admin dashboard.
@@ -37,7 +48,7 @@ function lastDays(count: number, nowMs: number): string[] {
   return days;
 }
 
-export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
+export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats & AdminExtras> {
   const [users, activeUsers, chats, activeChats, messages, pigeons, registry] = await Promise.all([
     one<{ total: number; new_24h: number; new_7d: number; new_30d: number; receipts_off: number }>(
       `SELECT COUNT(*)::int AS total,
@@ -58,7 +69,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
               COUNT(*) FILTER (WHERE status = 'accepted')::int AS accepted,
               COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
               COUNT(*) FILTER (WHERE status = 'declined')::int AS declined
-         FROM chats`,
+         FROM chats WHERE kind <> 'secret'`,
     ),
     one<{ d7: number; d30: number }>(
       `SELECT COUNT(DISTINCT chat_id) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS d7,
@@ -70,8 +81,8 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
       ephemeral: number; last_24h: number; last_7d: number; last_30d: number; removed: number; avg_length: number;
     }>(
       `SELECT COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE user_id IS NOT NULL)::int AS human,
-              COUNT(*) FILTER (WHERE user_id IS NULL)::int AS pigeon,
+              COUNT(*) FILTER (WHERE author_kind = 'user')::int AS human,
+              COUNT(*) FILTER (WHERE author_kind = 'pigeon')::int AS pigeon,
               COUNT(*) FILTER (WHERE sticker IS NOT NULL)::int AS stickers,
               COUNT(*) FILTER (WHERE reply_to_id IS NOT NULL)::int AS replies,
               COUNT(*) FILTER (WHERE edited_at IS NOT NULL)::int AS edited,
@@ -81,8 +92,8 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
               COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS last_30d,
               COUNT(*) FILTER (WHERE deleted_at IS NOT NULL OR expired_at IS NOT NULL)::int AS removed,
               COALESCE(ROUND(AVG(CHAR_LENGTH(content))
-                FILTER (WHERE user_id IS NOT NULL AND deleted_at IS NULL AND expired_at IS NULL)), 0)::int AS avg_length
-         FROM messages`,
+                FILTER (WHERE author_kind = 'user' AND deleted_at IS NULL AND expired_at IS NULL)), 0)::int AS avg_length
+         FROM messages WHERE author_kind <> 'system'`,
     ),
     one<{
       active: number; pending: number; avg_age_days: number; spoke_24h: number; spoke_7d: number;
@@ -99,7 +110,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
               COUNT(*) FILTER (WHERE status = 'active' AND last_spoke_at IS NULL)::int AS never_spoke,
               (SELECT COUNT(*)::int FROM chats c
                  LEFT JOIN pigeons p ON p.chat_id = c.id
-                WHERE c.status = 'accepted' AND p.id IS NULL) AS without_pigeon
+                WHERE c.status = 'accepted' AND c.kind <> 'secret' AND p.id IS NULL) AS without_pigeon
          FROM pigeons`,
     ),
     one<{
@@ -191,10 +202,10 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
     query<{ day: string; total: number; human: number; pigeon: number }>(
       `SELECT to_char(created_at, 'YYYY-MM-DD') AS day,
               COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE user_id IS NOT NULL)::int AS human,
-              COUNT(*) FILTER (WHERE user_id IS NULL)::int AS pigeon
+              COUNT(*) FILTER (WHERE author_kind = 'user')::int AS human,
+              COUNT(*) FILTER (WHERE author_kind = 'pigeon')::int AS pigeon
          FROM messages
-        WHERE created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
+        WHERE author_kind <> 'system' AND created_at >= date_trunc('day', NOW()) - INTERVAL '13 days'
         GROUP BY 1`,
     ),
     query<{ day: string; count: number }>(
@@ -210,6 +221,26 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
         GROUP BY 1`,
     ),
   ]);
+
+  const v2 = await one<AdminExtras['groups'] & AdminExtras['media'] & Omit<AdminExtras, 'groups' | 'media'>>(
+    `SELECT (SELECT COUNT(*)::int FROM chats WHERE kind = 'group') AS total,
+            (SELECT COUNT(*)::int FROM chat_members cm JOIN chats c ON c.id = cm.chat_id
+              WHERE c.kind = 'group' AND cm.left_at IS NULL) AS members,
+            (SELECT COUNT(*)::int FROM media) AS files,
+            (SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM media) AS bytes,
+            (SELECT COUNT(*)::int FROM polls) AS polls,
+            (SELECT COUNT(*)::int FROM postcards) AS postcards,
+            (SELECT COUNT(*)::int FROM secret_chats WHERE closed_at IS NULL) AS "secretChats",
+            (SELECT COUNT(*)::int FROM web_push_subscriptions) AS "webPush"`,
+  );
+  const extras: AdminExtras = {
+    groups: { total: num(v2?.total), members: num(v2?.members) },
+    media: { files: num(v2?.files), bytes: num(v2?.bytes), freeBytes: await freeDiskBytes() },
+    polls: num(v2?.polls),
+    postcards: num(v2?.postcards),
+    secretChats: num(v2?.secretChats),
+    webPush: num(v2?.webPush),
+  };
 
   const totalUsers = num(users?.total);
   const acceptedChats = num(chats?.accepted);
@@ -254,6 +285,7 @@ export async function buildAdminStats(nowMs = Date.now()): Promise<AdminStats> {
   const pigeonsByDay = new Map(pigeonTrendRows.map((r) => [r.day, num(r.count)]));
 
   return {
+    ...extras,
     generatedAt: new Date(nowMs).toISOString(),
     users: {
       total: totalUsers,

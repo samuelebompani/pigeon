@@ -1,166 +1,87 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import type { MessageSearchItem } from '@pigeon/shared';
-import { Screen } from '../../src/components/Screen';
-import { Avatar } from '../../src/components/Avatar';
-import { api } from '../../src/api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FlatList, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import type { MessageHitV2 } from '@pigeon/shared';
+import { EmptyArt, PipPoster } from '../../src/art';
+import { chats, chatTitle, useHome } from '../../src/data';
+import { HitRow } from '../../src/home/HitRow';
+import { hitKey, matchChats, parseLookup } from '../../src/home/logic';
 import { useErrorText, useI18n } from '../../src/i18n';
-import { formatListTime } from '../../src/format';
-import { colors, fonts, radius } from '../../src/theme';
+import { goBack, openChat } from '../../src/navigation';
+import { ChatAvatar, EmptyState, IconButton, KeyboardArea, ListRow, Screen, SearchField, SkeletonRows, Txt } from '../../src/ui';
 
-/** Search across every conversation: message text, newest matches first. */
-export default function GlobalSearchScreen() {
-  const router = useRouter();
-  const { t, locale } = useI18n();
+type State = { hits: MessageHitV2[]; busy: boolean; error: unknown };
+
+/** Everything in one box: chats, people by username, and the text of every message. */
+export default function SearchScreen() {
+  const insets = useSafeAreaInsets();
+  const { t } = useI18n();
   const errorText = useErrorText();
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<MessageSearchItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const seq = useRef(0);
-
+  const router = useRouter();
+  const { q } = useLocalSearchParams<{ q?: string }>();
+  const { conversations } = useHome();
+  const [text, setText] = useState(q ?? '');
+  const [state, setState] = useState<State>({ hits: [], busy: false, error: null });
+  const [attempt, setAttempt] = useState(0);
+  const query = text.trim();
+  // The wide list keeps this screen open and sends a new question.
   useEffect(() => {
-    const q = query.trim();
-    const id = ++seq.current;
-    if (q === '') {
-      setResults(null);
-      setLoading(false);
-      setError(null);
+    if (q) setText(q);
+  }, [q]);
+  useEffect(() => {
+    if (query.length < 2) {
+      setState({ hits: [], busy: false, error: null });
       return;
     }
-    setLoading(true);
-    const timer = setTimeout(async () => {
-      try {
-        const data = await api<{ results: MessageSearchItem[] }>(
-          `/api/search/messages?q=${encodeURIComponent(q)}`,
-        );
-        if (seq.current !== id) return;
-        setResults(data.results);
-        setError(null);
-      } catch (err) {
-        if (seq.current !== id) return;
-        setError(errorText(err));
-        setResults([]);
-      } finally {
-        if (seq.current === id) setLoading(false);
-      }
+    const abort = new AbortController();
+    setState((now) => ({ ...now, busy: true, error: null }));
+    const timer = setTimeout(() => {
+      chats.searchAll(query, abort.signal).then(
+        ({ results }) => !abort.signal.aborted && setState({ hits: results, busy: false, error: null }),
+        (error: unknown) => !abort.signal.aborted && setState({ hits: [], busy: false, error }),
+      );
     }, 300);
-    return () => clearTimeout(timer);
-  }, [query, errorText]);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [query, attempt]);
 
-  const snippet = (item: MessageSearchItem): string => {
-    if (item.message.sticker) return `🕊️ ${t(`sticker.${item.message.sticker}`)}`;
-    return item.message.content;
-  };
-
+  const found = useMemo(() => matchChats(conversations, query).slice(0, 8), [conversations, query]);
+  const lookup = parseLookup(query);
+  const person = lookup?.kind === 'person' && !found.some((c) => c.partner?.username.toLowerCase() === lookup.username.toLowerCase()) ? lookup.username : null;
+  const title = (label: string) => <Txt variant="label" color="muted" accessibilityRole="header" style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>{label}</Txt>;
   return (
     <Screen>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} accessibilityRole="button" hitSlop={10} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={22} color={colors.textStrong} />
-        </Pressable>
-        <Text style={styles.title}>{t('search.title')}</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8, gap: 4 }}>
+        <IconButton icon="chevron-back" label={t('common.back')} onPress={() => goBack(router)} />
+        <View style={{ flex: 1 }}><SearchField value={text} onChangeText={setText} autoFocus placeholder={t('search.placeholder')} testID="search-all" /></View>
       </View>
-
-      <View style={styles.inputWrap}>
-        <Ionicons name="search" size={17} color={colors.muted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder={t('search.placeholder')}
-          placeholderTextColor={colors.faint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoFocus
-          returnKeyType="search"
-          style={styles.input}
-          accessibilityLabel={t('search.placeholder')}
-        />
-        {query.length > 0 ? (
-          <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel={t('common.close')} hitSlop={8}>
-            <Ionicons name="close-circle" size={18} color={colors.faint} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      ) : error ? (
-        <Text style={styles.muted}>{error}</Text>
-      ) : results === null ? (
-        <Text style={styles.muted}>{t('search.hint')}</Text>
-      ) : results.length === 0 ? (
-        <Text style={styles.muted}>{t('search.empty')}</Text>
-      ) : (
+      <KeyboardArea offset={insets.top + 60}>
         <FlatList
-          data={results}
-          keyExtractor={(item) => String(item.message.id)}
+          data={query.length < 2 ? [] : state.hits}
+          keyExtractor={hitKey}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.list}
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => router.push(`/chat/${item.chatId}?msg=${item.message.id}` as never)}
-              accessibilityRole="button"
-              style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-            >
-              <Avatar emoji={item.partner.avatarEmoji} color={item.partner.avatarColor} size={40} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <View style={styles.rowTop}>
-                  <Text style={styles.username} numberOfLines={1}>
-                    {item.partner.username}
-                  </Text>
-                  <Text style={styles.time}>{formatListTime(item.message.createdAt, locale)}</Text>
-                </View>
-                <Text style={styles.snippet} numberOfLines={2}>
-                  {snippet(item)}
-                </Text>
-              </View>
-            </Pressable>
-          )}
+          contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
+          renderItem={({ item }) => <HitRow hit={item} query={query} onPress={() => router.push(`/chat/${item.chatId}?msg=${item.message.id}` as never)} />}
+          ListHeaderComponent={query ? (
+            <View>
+              {found.length || person ? title(t('search.chats')) : null}
+              {found.map((chat) => (
+                <ListRow key={chat.chatId} left={<ChatAvatar chat={chat} size={44} />} title={chatTitle(chat)} subtitle={chat.partner ? `@${chat.partner.username}` : t('groups.members', { count: chat.group.memberCount })} onPress={() => openChat(router, chat.chatId)} />
+              ))}
+              {person ? <ListRow icon="person-add" title={t('home.find.person', { username: person })} subtitle={t('home.find.exact')} chevron onPress={() => router.push(`/new-chat?u=${person}` as never)} /> : null}
+              {state.hits.length ? title(t('search.messages')) : null}
+            </View>
+          ) : undefined}
+          ListEmptyComponent={query.length < 2 ? (
+            <EmptyState art={<PipPoster pose="peck" size={130} />} title={t('search.title')} body={t('search.hint')} />
+          ) : state.busy ? <SkeletonRows count={5} />
+            : state.error ? <EmptyState title={errorText(state.error)} action={{ title: t('common.retry'), onPress: () => setAttempt((n) => n + 1) }} />
+              : <EmptyState art={<EmptyArt kind="results" size={190} />} title={t('search.empty')} body={t('search.emptyBody')} />}
         />
-      )}
+      </KeyboardArea>
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingTop: 8 },
-  backBtn: { padding: 4 },
-  title: { fontFamily: fonts.display, fontSize: 22, color: colors.textStrong, letterSpacing: -0.3 },
-  inputWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 16,
-    marginTop: 10,
-    marginBottom: 6,
-    paddingHorizontal: 14,
-    height: 44,
-    borderRadius: radius.full,
-    backgroundColor: colors.surface2,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-  },
-  input: { flex: 1, fontFamily: fonts.regular, fontSize: 15, color: colors.textStrong },
-  center: { paddingVertical: 24, alignItems: 'center' },
-  muted: { fontFamily: fonts.regular, fontSize: 13.5, color: colors.muted, paddingHorizontal: 20, paddingVertical: 16, lineHeight: 20 },
-  list: { paddingHorizontal: 12, paddingBottom: 24, gap: 2 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 9, borderRadius: radius.md },
-  rowPressed: { backgroundColor: colors.surface2 },
-  rowTop: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
-  username: { fontFamily: fonts.semibold, fontSize: 14.5, color: colors.textStrong, flexShrink: 1 },
-  time: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.faint },
-  snippet: { fontFamily: fonts.regular, fontSize: 13, color: colors.muted, lineHeight: 18, marginTop: 1 },
-});

@@ -1,70 +1,57 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { LEGAL_VERSION } from '@pigeon/shared';
-import { Screen } from '../src/components/Screen';
+import { useAuth } from '../src/auth';
 import { LangToggle } from '../src/components/AuthShell';
+import { PipPoster } from '../src/components/PipPoster';
+import { column } from '../src/home/column';
 import { useI18n } from '../src/i18n';
-import { colors, fonts, radius, shadow } from '../src/theme';
+import { goBack } from '../src/navigation';
+import { BottomInset, Header, makeStyles, Screen, Txt, useTheme, type IconName } from '../src/ui';
 
-const SECTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+const SECTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+const SHORT: ReadonlyArray<readonly [1 | 2 | 3 | 4, IconName]> = [[1, 'eye-outline'], [2, 'lock-closed-outline'], [3, 'ban-outline'], [4, 'download-outline']];
 
-/** In-app Terms of Service and Privacy Policy summary (required for informed consent). */
+/** Terms and privacy, in words people can read. */
 export default function LegalScreen() {
   const router = useRouter();
   const { t } = useI18n();
-
-  const goBack = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/login' as never);
-  };
-
+  const { session } = useAuth();
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
-    <Screen maxWidth={640} tone="clear" edges={['top', 'left', 'right', 'bottom']}>
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <View style={styles.topBar}>
-          <Pressable onPress={goBack} accessibilityRole="button" hitSlop={10} style={styles.backBtn}>
-            <Ionicons name="chevron-back" size={20} color={colors.textStrong} />
-            <Text style={styles.backText}>{t('common.back')}</Text>
-          </Pressable>
-          <LangToggle />
+    <Screen maxWidth={680}>
+      <Header title={t('legal.title')} subtitle={t('legal.updated', { version: LEGAL_VERSION })} right={<LangToggle />} onBack={() => goBack(router, session ? '/home' : '/login')} />
+      <ScrollView contentContainerStyle={[column, { padding: 18, gap: 20 }]}>
+        <View style={styles.short}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <PipPoster pose="read" size={76} />
+            <View style={{ flex: 1 }}>
+              <Txt variant="title">{t('legal.short')}</Txt>
+              <Txt variant="small" color="text">{t('legal.subtitle')}</Txt>
+            </View>
+          </View>
+          {SHORT.map(([n, icon]) => (
+            <View key={n} style={{ flexDirection: 'row', gap: 10 }}>
+              <Ionicons name={icon} size={20} color={colors.pinkDeep} style={{ marginTop: 1 }} />
+              <Txt style={{ flex: 1 }}>{t(`legal.short${n}`)}</Txt>
+            </View>
+          ))}
         </View>
-
-        <Text style={styles.title}>{t('legal.title')}</Text>
-        <Text style={styles.subtitle}>{t('legal.subtitle')}</Text>
-
         {SECTIONS.map((n) => (
-          <View key={n} style={styles.card}>
-            <Text style={styles.cardTitle}>{t(`legal.s${n}.title`)}</Text>
-            <Text style={styles.body}>{t(`legal.s${n}.body`)}</Text>
+          <View key={n} style={{ gap: 6 }}>
+            <Txt variant="heading" accessibilityRole="header" style={{ fontSize: 17 }}>{n}. {t(`legal.s${n}.title`)}</Txt>
+            <Txt style={{ lineHeight: 23 }} selectable>{t(`legal.s${n}.body`)}</Txt>
           </View>
         ))}
-
-        <Text style={styles.version}>{t('legal.updated', { version: LEGAL_VERSION })}</Text>
-        <View style={{ height: 16 }} />
+        <BottomInset min={16} />
       </ScrollView>
     </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  scroll: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 24, gap: 12 },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4 },
-  backText: { fontFamily: fonts.semibold, fontSize: 14, color: colors.textStrong },
-  title: { fontFamily: fonts.display, fontSize: 26, color: colors.textStrong, letterSpacing: -0.4 },
-  subtitle: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, lineHeight: 20 },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 15,
-    gap: 6,
-    ...shadow.sm,
-  },
-  cardTitle: { fontFamily: fonts.semibold, fontSize: 15, color: colors.textStrong },
-  body: { fontFamily: fonts.regular, fontSize: 13.5, color: colors.text, lineHeight: 20 },
-  version: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.muted, textAlign: 'center', marginTop: 4 },
-});
+const useStyles = makeStyles(({ colors, radius }) => ({
+  short: { gap: 14, padding: 18, borderRadius: radius.xl, backgroundColor: colors.pinkSoft },
+}));

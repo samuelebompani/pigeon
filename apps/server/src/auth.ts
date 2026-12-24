@@ -12,9 +12,12 @@ import {
   normalizeAvatarId,
   normalizeEmail,
   type Locale,
-  type Me,
+  type MeV2,
   type RecoveryCodesStatus,
+  type ThemePreference,
+  type UserV2,
 } from '@pigeon/shared';
+import { mediaUrl } from './media';
 
 const scrypt = promisify(crypto.scrypt) as (
   password: crypto.BinaryLike,
@@ -34,8 +37,17 @@ const ARGON2_ITERATIONS = 4;
 const ARGON2_PARALLELISM = 2;
 const ARGON2_HASH_LENGTH = 32;
 
+// Argon2 holds the thread for a moment. One at a time, with a breath in between, so a burst of logins
+// slows down the logins and not everybody's chats.
+let hashing: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const next = hashing.then(() => new Promise((resolve) => setImmediate(resolve))).then(work);
+  hashing = next.catch(() => undefined);
+  return next;
+}
+
 export async function hashPassword(password: string): Promise<string> {
-  const encoded = await argon2id({
+  const encoded = await oneAtATime(() => argon2id({
     password,
     salt: crypto.randomBytes(16),
     iterations: ARGON2_ITERATIONS,
@@ -43,7 +55,7 @@ export async function hashPassword(password: string): Promise<string> {
     memorySize: ARGON2_MEMORY,
     hashLength: ARGON2_HASH_LENGTH,
     outputType: 'encoded',
-  });
+  }));
   return String(encoded);
 }
 
@@ -58,7 +70,7 @@ export function passwordNeedsRehash(stored: string): boolean {
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   if (stored.startsWith('$argon2')) {
     try {
-      return await argon2Verify({ password, hash: stored });
+      return await oneAtATime(() => argon2Verify({ password, hash: stored }));
     } catch {
       return false;
     }
@@ -134,29 +146,46 @@ export async function issueRefreshToken(userId: number, userAgent: string): Prom
   return { token, sessionId: (row as { id: number }).id };
 }
 
+/** How long the token replaced by a refresh still works: phones lose answers all the time. */
+const REFRESH_GRACE_S = 60;
+const IN_GRACE = `rotated_at > NOW() - INTERVAL '${REFRESH_GRACE_S} seconds'`;
+
+/**
+ * Always the same successor for the same token, and not computable without the server's secret.
+ * So a repeated or parallel refresh gets the very same answer instead of a competing token.
+ */
+const successorOf = (token: string) =>
+  crypto.createHmac('sha512', config.jwtSecret).update(`refresh:${token}`).digest('base64url');
+
 export async function rotateRefreshToken(
   oldToken: string,
   userAgent: string,
 ): Promise<{ userId: number; refreshToken: string; sessionId: number } | null> {
   const hash = sha256(oldToken);
-  // Rotate in place with a single conditional UPDATE: the session keeps a stable
-  // id (shown in "active sessions") and two concurrent refreshes cannot both win.
-  const refreshToken = crypto.randomBytes(48).toString('base64url');
+  const refreshToken = successorOf(oldToken);
   const expiresAt = new Date(Date.now() + config.refreshTokenTtlDays * 86400_000);
+  // Rotate in place with a single conditional UPDATE: the session keeps a stable
+  // id (shown in "active sessions") and only one of two concurrent refreshes rotates.
   const row = await one<{ id: number; user_id: number }>(
     `UPDATE refresh_tokens
-        SET token_hash = $1, user_agent = $2, last_used_at = NOW(), expires_at = $3
+        SET token_hash = $1, user_agent = $2, last_used_at = NOW(), expires_at = $3, previous_hash = $4, rotated_at = NOW()
       WHERE token_hash = $4 AND expires_at > NOW()
       RETURNING id, user_id`,
     [sha256(refreshToken), userAgent.slice(0, 255), expiresAt, hash],
-  );
+  )
+    // Already rotated a moment ago: repeat the answer. Changes nothing, so the window never grows.
+    ?? await one<{ id: number; user_id: number }>(
+      `SELECT id, user_id FROM refresh_tokens
+        WHERE previous_hash = $1 AND token_hash = $2 AND expires_at > NOW() AND ${IN_GRACE}`,
+      [hash, sha256(refreshToken)],
+    );
   if (!row) return null;
   return { userId: row.user_id, refreshToken, sessionId: row.id };
 }
 
 export async function revokeRefreshToken(token: string): Promise<{ userId: number; sessionId: number } | null> {
   const row = await one<{ id: number; user_id: number }>(
-    'DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING id, user_id',
+    `DELETE FROM refresh_tokens WHERE token_hash = $1 OR (previous_hash = $1 AND ${IN_GRACE}) RETURNING id, user_id`,
     [sha256(token)],
   );
   return row ? { userId: row.user_id, sessionId: row.id } : null;
@@ -385,9 +414,13 @@ export type UserRow = {
   terms_version: string | null;
   terms_accepted_at: Date | null;
   created_at: Date;
+  display_name: string | null;
+  bio: string;
+  avatar_media_id: number | null;
+  theme: ThemePreference;
 };
 
-export function userToMe(row: UserRow): Me {
+export function userToMe(row: UserRow): MeV2 {
   return {
     id: row.id,
     username: row.username,
@@ -404,6 +437,10 @@ export function userToMe(row: UserRow): Me {
     termsVersion: row.terms_version ?? null,
     termsAcceptedAt: toIso(row.terms_accepted_at),
     needsTermsAcceptance: row.terms_version !== LEGAL_VERSION,
+    displayName: row.display_name,
+    bio: row.bio,
+    theme: row.theme,
+    avatarUrl: avatarUrl(row.avatar_media_id, row.id),
   };
 }
 
@@ -414,6 +451,36 @@ export function publicUser(row: { id: number; username: string; avatar_emoji: st
     avatarEmoji: normalizeAvatarId(row.avatar_emoji),
     avatarColor: row.avatar_color,
   };
+}
+
+export function avatarUrl(mediaId: number | null | undefined, viewerId: number): string | null {
+  return mediaId ? mediaUrl(mediaId, viewerId) : null;
+}
+
+/** Columns toUserV2 needs, for queries that do not select the whole user row. */
+export type UserCardRow = {
+  id: number;
+  username: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  display_name: string | null;
+  avatar_media_id: number | null;
+  bio?: string;
+};
+
+/** What `viewerId` sees of somebody: avatar URLs are signed for the viewer. */
+export function toUserV2(row: UserCardRow, viewerId: number): UserV2 {
+  return {
+    ...publicUser(row),
+    displayName: row.display_name,
+    avatarUrl: avatarUrl(row.avatar_media_id, viewerId),
+    ...(row.bio !== undefined ? { bio: row.bio } : {}),
+  };
+}
+
+/** Name shown in notifications and system messages. */
+export function displayNameOf(row: { username: string; display_name: string | null }): string {
+  return row.display_name || row.username;
 }
 
 export async function findUserById(id: number): Promise<UserRow | null> {
@@ -435,6 +502,8 @@ export type AppEnv = {
   Variables: {
     user: UserRow;
     ip: string;
+    /** Pigeon 2 client (X-Pigeon-Client header): understands groups and rich messages. */
+    v2: boolean;
     /** id of the refresh-token session behind the access token (null for old tokens) */
     sessionId: number | null;
   };

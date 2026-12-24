@@ -57,6 +57,8 @@ export function recordLoginFailure(ip: string, username: string, now = Date.now(
   }
 }
 
-export function clearLoginFailures(username: string): void {
+/** After a good login. `ip` takes back the attempt that was counted in advance for that address. */
+export function clearLoginFailures(username: string, ip?: string): void {
   FAILURES.delete(`user:${username.toLowerCase()}`);
+  if (ip !== undefined) FAILURES.get(`ip:${ip}`)?.pop();
 }

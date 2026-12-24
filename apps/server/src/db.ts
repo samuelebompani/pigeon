@@ -1,6 +1,16 @@
 import pg from 'pg';
 import { config } from './config';
 import { SCHEMA_SQL } from './schema';
+import { MIGRATION_002 } from './migrations/002_pigeon2';
+import { MIGRATION_003 } from './migrations/003_indexes';
+import { MIGRATION_004 } from './migrations/004_kept_looks';
+
+// Applied once, in order. Never edit a migration that has been deployed: add a new one.
+const MIGRATIONS: Array<{ id: number; sql: string }> = [
+  { id: 2, sql: MIGRATION_002 },
+  { id: 3, sql: MIGRATION_003 },
+  { id: 4, sql: MIGRATION_004 },
+];
 
 // Return timestamps as JS Date objects (and BIGINT ids as numbers, safe here).
 pg.types.setTypeParser(20, (value) => Number(value));
@@ -43,7 +53,22 @@ export async function tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<
 }
 
 export async function initDb(): Promise<void> {
-  await pool.query(SCHEMA_SQL);
+  await tx(async (client) => {
+    // Serialises concurrent boots (a deploy briefly overlapping the old container).
+    await client.query('SELECT pg_advisory_xact_lock(724001)');
+    await client.query(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
+    );
+    const { rows } = await client.query<{ id: number }>('SELECT id FROM schema_migrations');
+    const applied = new Set(rows.map((row) => row.id));
+    // The v1 schema is only the starting point: replaying it later would fight newer migrations.
+    if (applied.size === 0) await client.query(SCHEMA_SQL);
+    for (const migration of MIGRATIONS) {
+      if (applied.has(migration.id)) continue;
+      await client.query(migration.sql);
+      await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [migration.id]);
+    }
+  });
 }
 
 export function toIso(value: Date | string | null | undefined): string | null {

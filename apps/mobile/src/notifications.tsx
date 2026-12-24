@@ -1,57 +1,32 @@
 import { useEffect, useRef } from 'react';
-import { AppState, Platform } from 'react-native';
-import * as Notifications from 'expo-notifications';
-import { useRouter } from 'expo-router';
-import { getActiveFocusChatId, useRealtime } from './realtime';
-import { useToast } from './toast';
-import { useI18n } from './i18n';
+import { Platform } from 'react-native';
+import { usePathname, useRouter } from 'expo-router';
+import type { NotificationResponse } from 'expo-notifications';
+import type { MessageV2 } from '@pigeon/shared';
 import { useAuth } from './auth';
+import { store } from './data/client';
+import { chatTitle, displayName, isMuted } from './data/model';
+import { useI18n } from './i18n';
+import { isAppVisible } from './lifecycle';
+import { messagePreview } from './message-preview';
+import { getNotifications } from './native-modules';
+import { openChat } from './navigation';
+import { getPushStatus, syncPushRegistration } from './push';
+import { getActiveFocusChatId, useRealtime } from './realtime';
+import { useSecretChats } from './data';
+import { useToast } from './toast';
 
-// Foreground presentation for OS notifications (native builds).
-if (Platform.OS !== 'web') {
-  Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      // While the app is open we show a WhatsApp-style in-app banner instead.
-      shouldShowBanner: false,
-      shouldShowList: false,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
-  });
-}
-
-function isAppVisible(): boolean {
-  if (Platform.OS === 'web') {
-    return typeof document === 'undefined' || document.visibilityState === 'visible';
-  }
-  return AppState.currentState === 'active';
-}
-
-/** System/browser notification used only when the app/tab is in the background (web). */
-async function showWebNotification(
-  title: string,
-  body: string,
-  chatId: number,
-  locale: string,
-  onOpen: () => void,
-): Promise<void> {
+/** System notification from an open but hidden tab, for browsers without Web Push. */
+async function showTabNotification(title: string, body: string, chatId: number, onOpen: () => void): Promise<void> {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-  const options: NotificationOptions = {
-    body,
-    icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
-    tag: `pigeon-chat-${chatId}`,
-    lang: locale,
-    data: { chatId },
-  };
+  // With Web Push on, the server already sends this one.
+  if ((await getPushStatus()) === 'enabled') return;
+  const options: NotificationOptions = { body, icon: '/icons/icon-192.png', tag: `chat-${chatId}`, data: { chatId } };
   try {
-    // Prefer the service worker: mobile Chrome and iOS only allow notifications from it.
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      const registration = await navigator.serviceWorker.getRegistration();
-      if (registration) {
-        await registration.showNotification(title, options);
-        return;
-      }
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration) {
+      await registration.showNotification(title, options);
+      return;
     }
     const notification = new Notification(title, options);
     notification.onclick = () => {
@@ -60,87 +35,113 @@ async function showWebNotification(
       onOpen();
     };
   } catch {
-    // Notifications are best-effort and may be blocked by the browser.
+    // best effort
   }
 }
 
-/**
- * Watches realtime events while the app is open: shows a WhatsApp-style banner
- * (or a browser notification when the tab is hidden) for messages in chats the
- * user isn't currently looking at. Tapping opens the chat, both for in-app
- * notifications and for OS push notifications received while the app was closed.
- */
+const SEALED_BANNER = -1;
+
+/** In-app banners for other chats, and opening the right chat when a notification is tapped. Mounted once. */
 export function GlobalNotifier() {
   const router = useRouter();
   const { session } = useAuth();
-  const { showNotification } = useToast();
-  const { t, locale } = useI18n();
-  const lastHandledResponse = useRef<string | null>(null);
+  const { showNotification, showToast } = useToast();
+  const { t } = useI18n();
+  const lastHandled = useRef<string | null>(null);
+  const userId = session?.user.id ?? null;
+  const { chats: sealed } = useSecretChats();
+  const path = usePathname();
+  const latest = useRef({ sealed, path });
+  latest.current = { sealed, path };
 
-  // Native: tapping a push notification (including cold start) opens its chat.
   useEffect(() => {
-    if (Platform.OS === 'web') return;
-    const openFromResponse = (response: Notifications.NotificationResponse | null) => {
-      if (!response) return;
-      const id = response.notification.request.identifier;
-      if (lastHandledResponse.current === id) return;
-      const data = response.notification.request.content.data as { chatId?: unknown } | null;
-      // FCM data values can arrive as strings on Android, so accept both.
-      const chatId = Number(data?.chatId);
-      if (Number.isFinite(chatId) && chatId > 0) {
-        lastHandledResponse.current = id;
-        router.push(`/chat/${chatId}` as never);
-      }
-    };
-    const sub = Notifications.addNotificationResponseReceivedListener(openFromResponse);
-    Notifications.getLastNotificationResponseAsync().then(openFromResponse).catch(() => undefined);
-    return () => sub.remove();
-  }, [router]);
+    if (userId !== null) void syncPushRegistration({ promptIfNeeded: true });
+  }, [userId]);
 
-  // Web: the service worker tells the open tab to navigate when a notification is clicked.
   useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; chatId?: unknown } | null;
-      if (data?.type === 'pigeon:open-chat' && typeof data.chatId === 'number') {
-        router.push(`/chat/${data.chatId}` as never);
-      }
+    // Sealed letters have pages of their own: the chat page does not know them.
+    const openFrom = (chatId: number, secret = latest.current.sealed.some((c) => c.chatId === chatId)) => {
+      if (secret) router.navigate(`/secret/${chatId}` as never);
+      else openChat(router, chatId);
     };
-    navigator.serviceWorker.addEventListener('message', onMessage);
-    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+    if (Platform.OS === 'web') {
+      const worker = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
+      const onMessage = (event: MessageEvent) => {
+        const data = event.data as { type?: string; chatId?: unknown; secret?: boolean } | null;
+        if (data?.type === 'pigeon:open-chat' && Number(data.chatId) > 0) openFrom(Number(data.chatId), data.secret || undefined);
+        if (data?.type === 'pigeon:resubscribe') void syncPushRegistration();
+      };
+      worker?.addEventListener('message', onMessage);
+      return () => worker?.removeEventListener('message', onMessage);
+    }
+    const Notifications = getNotifications();
+    if (!Notifications) return;
+    try {
+      // With the app open we show our own banner instead of the system one.
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: false, shouldShowList: false, shouldPlaySound: true, shouldSetBadge: false,
+        }),
+      });
+      const open = (response: NotificationResponse | null) => {
+        const request = response?.notification.request;
+        if (!request || lastHandled.current === request.identifier) return;
+        lastHandled.current = request.identifier;
+        // FCM may deliver numbers as text.
+        const data = request.content.data as { chatId?: unknown; secret?: unknown } | null;
+        const chatId = Number(data?.chatId);
+        if (chatId > 0) openFrom(chatId, Boolean(data?.secret));
+        // Otherwise the same tap would be handled again after a restart or another login.
+        Notifications.clearLastNotificationResponseAsync().catch(() => undefined);
+      };
+      const sub = Notifications.addNotificationResponseReceivedListener(open);
+      Notifications.getLastNotificationResponseAsync().then(open).catch(() => undefined);
+      return () => sub.remove();
+    } catch (err) {
+      console.warn('[push] listeners not available:', (err as Error).message);
+      return undefined;
+    }
   }, [router]);
 
   useRealtime((event) => {
-    if (event.type !== 'message:new' || !session) return;
-    // Suppress only when this chat is open in a visible app window/tab.
-    if (getActiveFocusChatId() === event.chatId) return;
-    if (event.message.userId === session.user.id) return;
-    const isPigeon = event.message.userId === null;
-    // Respect the notification preferences from the profile.
+    if (event.type === 'outbox:unsaved') showToast(t('chat.delivery.unsaved'), { tone: 'error', duration: 8000 });
+    const letter = event.type === 'secret:envelope' && event.envelope.senderId !== userId;
+    const request = event.type === 'secret:updated' && event.chat.status === 'pending' && !event.chat.requestedByMe;
+    if (letter || request) {
+      if (!session?.user.notifyMessages || (isAppVisible() && latest.current.path.startsWith('/secret'))) return;
+      // Same words as the notification from the server: never who, never what.
+      const body = t(letter ? 'home.sealed.letter_one' : 'home.sealed.request');
+      const open = () => router.navigate('/secret' as never);
+      if (isAppVisible()) {
+        // One banner for all of them, so that several do not queue up.
+        showNotification({ chatId: SEALED_BANNER, title: t('secret.title'), body, avatarEmoji: 'pigeon', avatarColor: 'violet', onPress: open });
+      } else if (Platform.OS === 'web') {
+        void showTabNotification(t('app.name'), body, event.type === 'secret:envelope' ? event.envelope.chatId : event.chat.chatId, open);
+      }
+      return;
+    }
+    if (event.type !== 'message:new' || !session || getActiveFocusChatId() === event.chatId) return;
+    const message = event.message as MessageV2;
+    if (message.userId === session.user.id || message.authorKind === 'system') return;
+    const isPigeon = message.authorKind === 'pigeon' || message.userId === null;
     if (isPigeon ? !session.user.notifyPigeon : !session.user.notifyMessages) return;
+    const chat = store.getConversation(event.chatId);
+    const mentioned = message.mentions?.includes(session.user.id);
+    if (chat && (isMuted(chat.settings) || chat.settings.archived) && !mentioned) return;
 
-    const preview = event.message.sticker ? t('home.lastSticker') : event.message.content;
-    const sender = event.sender;
-    const title = sender?.name || (isPigeon ? t('avatar.pigeon') : t('app.name'));
-    const avatarEmoji = sender?.avatarEmoji || 'pigeon';
-    const avatarColor = sender?.avatarColor || 'amber';
-    const openChat = () => router.push(`/chat/${event.chatId}` as never);
-
+    const author = message.author ? displayName(message.author) : event.sender?.name ?? t('avatar.pigeon');
+    const preview = messagePreview(message, t);
+    const title = chat?.group ? chatTitle(chat) : author;
+    const body = chat?.group ? `${author}: ${preview}` : preview;
+    const open = () => openChat(router, event.chatId);
     if (isAppVisible()) {
       showNotification({
-        chatId: event.chatId,
-        title,
-        body: preview,
-        avatarEmoji,
-        avatarColor,
-        isPigeon,
-        sentAt: event.message.createdAt,
-        onPress: openChat,
+        chatId: event.chatId, title, body, isPigeon, sentAt: message.createdAt, onPress: open,
+        avatarEmoji: event.sender?.avatarEmoji || 'pigeon', avatarColor: event.sender?.avatarColor || 'amber',
+        avatarUrl: message.author?.avatarUrl ?? null,
       });
     } else if (Platform.OS === 'web') {
-      // Native background notifications are delivered by Expo Push from the server.
-      void showWebNotification(title, preview, event.chatId, locale, openChat);
+      void showTabNotification(title, body, event.chatId, open);
     }
   });
 

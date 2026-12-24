@@ -1,196 +1,127 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, radius, shadow } from '../theme';
 import { useI18n } from '../i18n';
-import { KeyboardScrollView } from './KeyboardScrollView';
+import { KeyboardScrollView, makeStyles, Press, Screen, Txt } from '../ui';
 import { Pip } from './Pip';
-import { Screen } from './Screen';
+import type { PipAnimation } from './pip-types';
 
 export function LangToggle() {
-  const { locale, setLocale } = useI18n();
+  const { locale, setLocale, t } = useI18n();
+  const styles = useStyles();
   return (
-    <View style={styles.langWrap}>
+    <View style={styles.langWrap} accessibilityRole="radiogroup" accessibilityLabel={t('profile.language')}>
       {(['it', 'en'] as const).map((code) => {
         const active = locale === code;
         return (
-          <Pressable
+          <Press
             key={code}
             onPress={() => setLocale(code)}
-            accessibilityRole="button"
+            feedback="select"
+            accessibilityRole="radio"
+            accessibilityLabel={code === 'it' ? 'Italiano' : 'English'}
+            accessibilityState={{ checked: active }}
+            aria-checked={active}
             hitSlop={6}
             style={[styles.langBtn, active ? styles.langBtnActive : null]}
           >
-            <Text style={[styles.langText, active ? styles.langTextActive : null]}>{code.toUpperCase()}</Text>
-          </Pressable>
+            <Txt variant="label" color={active ? 'onPink' : 'muted'}>{code.toUpperCase()}</Txt>
+          </Press>
         );
       })}
     </View>
   );
 }
 
-/** Shared layout for login/register: brand bar, dark hero with Pip, and a crisp form card. */
-export function AuthShell({
-  title,
-  subtitle,
-  children,
-  footer,
-}: {
-  title: string;
-  subtitle: string;
-  children: React.ReactNode;
-  footer?: React.ReactNode;
+/** Groups the fields of one form. In browsers it is a real <form>, which is what password managers look for. */
+export function FormArea({ children }: { children: React.ReactNode }) {
+  if (Platform.OS !== 'web') return <View style={{ gap: 14 }}>{children}</View>;
+  return React.createElement('form', {
+    onSubmit: (event: { preventDefault(): void }) => event.preventDefault(),
+    noValidate: true,
+    style: { display: 'flex', flexDirection: 'column', gap: 14, margin: 0 },
+  }, children);
+}
+
+/** A line of text with a link at the end, under the forms. */
+export function AuthLink({ text, link, onPress }: { text?: string; link: string; onPress: () => void }) {
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 6 }}>
+      {text ? <Txt color="muted">{text}</Txt> : null}
+      <Press onPress={onPress} accessibilityRole="link" accessibilityLabel={link} style={{ minHeight: 44, justifyContent: 'center' }}>
+        <Txt variant="label" color="primary" style={{ fontSize: 15 }}>{link}</Txt>
+      </Press>
+    </View>
+  );
+}
+
+/** Shared layout for login, register and recover: brand, pigeon, form. One animation only: these pages open first. */
+export function AuthShell({ title, subtitle, children, footer, pose = 'happy', notice }: {
+  title: string; subtitle: string; children: React.ReactNode; footer?: React.ReactNode; pose?: PipAnimation; notice?: string | null;
 }) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const styles = useStyles();
+  const { width, height } = useWindowDimensions();
+  const wide = width >= 900;
+  const pip = wide ? 260 : height < 700 ? 84 : 112;
+  const top = (
+    <View style={styles.topRow}>
+      <Image source={require('../../assets/icon.png')} style={styles.brandMark} accessibilityIgnoresInvertColors />
+      <View style={{ flex: 1 }}>
+        <Txt variant="title">{t('app.name')}</Txt>
+        <Txt variant="caption" color="muted">{t('brand.tag')}</Txt>
+      </View>
+      <LangToggle />
+    </View>
+  );
+  const hero = (
+    <View style={[styles.hero, wide ? { flex: 1 } : null]}>
+      <Pip animation={pose} size={pip} />
+      <Txt variant="hero" center style={wide ? { fontSize: 38, lineHeight: 46 } : null}>{title}</Txt>
+      <Txt color="muted" center style={{ maxWidth: 360 }}>{subtitle}</Txt>
+      {wide ? (
+        <View style={styles.badges}>
+          {(['chat', 'pigeon', 'free'] as const).map((key) => (
+            <View key={key} style={styles.badge}><Txt variant="label" color="pinkDeep">{t(`auth.badge.${key}`)}</Txt></View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
   return (
-    <Screen maxWidth={480} tone="clear" edges={['left', 'right']}>
+    // The column is set on the content: a scrolling area as narrow as the card would cut its shadow.
+    <Screen maxWidth={Infinity} tone="clear" edges={['left', 'right']}>
       <KeyboardScrollView
         keyboardInputOffset={72}
-        contentContainerStyle={[
-          styles.scroll,
-          { paddingTop: insets.top + 18, paddingBottom: insets.bottom + 28 },
-        ]}
+        offset={0}
+        contentContainerStyle={[styles.scroll, { width: '100%', maxWidth: wide ? 1040 : 480, alignSelf: 'center' }, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 20 }]}
       >
-        <View style={styles.topRow}>
-          <View style={styles.brandRow}>
-            <View style={styles.brandMark}>
-              <Pip animation="idle" size={46} />
-            </View>
-            <View>
-              <Text style={styles.brand}>{t('app.name')}</Text>
-              <Text style={styles.tag}>{t('brand.tag')}</Text>
-            </View>
-          </View>
-          <LangToggle />
-        </View>
-
-        <View style={styles.hero}>
-          <View pointerEvents="none" style={styles.heroGlowA} />
-          <View pointerEvents="none" style={styles.heroGlowB} />
-          <View style={styles.heroPip}>
-            <Pip animation="happy" size={136} />
-          </View>
-          <Text style={styles.eyebrow}>{t('home.eyebrow')}</Text>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.subtitle}>{subtitle}</Text>
-          <View style={styles.badges}>
-            <Badge label={t('auth.badge.chat')} />
-            <Badge label={t('auth.badge.pigeon')} />
-            <Badge label={t('auth.badge.free')} />
+        {top}
+        <View style={wide ? styles.columns : { gap: 16 }}>
+          {hero}
+          <View style={wide ? { width: 430, gap: 12 } : { gap: 8 }}>
+            {notice ? <View style={styles.notice}><Txt variant="label" color="pinkDeep" center>{notice}</Txt></View> : null}
+            <View style={styles.card}><FormArea>{children}</FormArea></View>
+            {footer}
           </View>
         </View>
-
-        <View style={styles.card}>{children}</View>
-        {footer ? <View style={styles.footer}>{footer}</View> : null}
       </KeyboardScrollView>
     </Screen>
   );
 }
 
-function Badge({ label }: { label: string }) {
-  return (
-    <View style={styles.badge}>
-      <Text style={styles.badgeText}>{label}</Text>
-    </View>
-  );
-}
-
-const styles = StyleSheet.create({
-  scroll: { paddingHorizontal: 20, gap: 18 },
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  brandMark: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    ...shadow.sm,
-  },
-  brand: { fontFamily: fonts.displayBold, fontSize: 22, color: colors.textStrong, letterSpacing: -0.4 },
-  tag: { fontFamily: fonts.mono, fontSize: 10, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.8 },
-  langWrap: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderRadius: radius.full,
-    padding: 3,
-    gap: 2,
-    ...shadow.sm,
-  },
-  langBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: radius.full, minHeight: 32, justifyContent: 'center' },
-  langBtnActive: { backgroundColor: colors.ink },
-  langText: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted },
-  langTextActive: { color: colors.white },
-  hero: {
-    backgroundColor: colors.ink,
-    borderRadius: 32,
-    paddingHorizontal: 22,
-    paddingTop: 10,
-    paddingBottom: 22,
-    alignItems: 'center',
-    gap: 6,
-    overflow: 'hidden',
-    ...shadow.md,
-  },
-  heroGlowA: {
-    position: 'absolute',
-    top: -90,
-    right: -70,
-    width: 220,
-    height: 220,
-    borderRadius: 110,
-    backgroundColor: '#0E7490',
-    opacity: 0.55,
-  },
-  heroGlowB: {
-    position: 'absolute',
-    bottom: -110,
-    left: -70,
-    width: 240,
-    height: 240,
-    borderRadius: 120,
-    backgroundColor: '#F97355',
-    opacity: 0.2,
-  },
-  heroPip: { marginTop: -4, marginBottom: -6 },
-  eyebrow: {
-    fontFamily: fonts.mono,
-    fontSize: 10,
-    color: 'rgba(255,255,255,0.62)',
-    textTransform: 'uppercase',
-    letterSpacing: 1.1,
-  },
-  title: {
-    fontFamily: fonts.displayBold,
-    fontSize: 28,
-    color: colors.white,
-    textAlign: 'center',
-    letterSpacing: -0.6,
-  },
-  subtitle: {
-    fontFamily: fonts.regular,
-    fontSize: 14.5,
-    color: 'rgba(255,255,255,0.76)',
-    textAlign: 'center',
-    lineHeight: 21,
-    maxWidth: 340,
-  },
-  badges: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 8 },
-  badge: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: radius.full,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-  },
-  badgeText: { fontFamily: fonts.medium, fontSize: 11.5, color: 'rgba(255,255,255,0.92)' },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.xl,
-    padding: 20,
-    gap: 14,
-    ...shadow.lg,
-  },
-  footer: { alignItems: 'center', gap: 10 },
-});
+const useStyles = makeStyles(({ colors, radius, shadow }) => ({
+  scroll: { paddingHorizontal: 20, gap: 14, flexGrow: 1 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandMark: { width: 44, height: 44, borderRadius: 14 },
+  langWrap: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: radius.full, padding: 3, gap: 2, ...shadow.sm },
+  langBtn: { paddingHorizontal: 12, borderRadius: radius.full, minHeight: 34, justifyContent: 'center' },
+  langBtnActive: { backgroundColor: colors.pink },
+  columns: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 48 },
+  hero: { alignItems: 'center', gap: 4 },
+  badges: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 16 },
+  badge: { backgroundColor: colors.pinkSoft, borderRadius: radius.full, paddingHorizontal: 14, paddingVertical: 7 },
+  notice: { backgroundColor: colors.pinkSoft, borderRadius: radius.md, padding: 12 },
+  card: { backgroundColor: colors.surface, borderRadius: radius.xl, padding: 20, ...shadow.lg },
+}));

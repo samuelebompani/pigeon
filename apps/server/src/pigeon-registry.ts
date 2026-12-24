@@ -187,3 +187,8 @@ export async function syncRegistryStyle(
     [id, style.color, style.eyes, style.food, style.accessories],
   );
 }
+
+export async function syncRegistryName(client: pg.PoolClient, pigeon: PigeonRow, name: string): Promise<void> {
+  const id = await ensurePigeonRegistry(client, pigeon);
+  await client.query('UPDATE pigeon_registry SET name = $2, updated_at = NOW() WHERE id = $1', [id, name]);
+}

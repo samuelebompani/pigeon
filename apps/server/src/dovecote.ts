@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import {
   DOVECOTE_SIZE,
+  lookLevel,
   PIGEON_ACCESSORY_ZONES,
   PIGEON_COLORS,
   PIGEON_EYE_COLORS,
@@ -102,6 +103,9 @@ export async function listDovecote(): Promise<DovecotePigeon[]> {
 export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: PigeonRow): Promise<void> {
   // Keep the same registry entry so the pigeon's history follows it back to the pool.
   const registryId = await releaseRegistryPigeon(client, pigeon);
+  // Earned accessories stay with the chat that earned them: the next nest may be at level 1.
+  const worn = (pigeon.accessories ?? '').split(',').filter(Boolean);
+  const accessories = worn.filter((id) => lookLevel('accessories', id) === 1).join(',') || null;
   await client.query(
     `INSERT INTO dovecote (name, personality, color, eyes, food, accessories, stage, origin, registry_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'returned', $8)`,
@@ -111,7 +115,7 @@ export async function releasePigeonToDovecote(client: pg.PoolClient, pigeon: Pig
       pigeon.color,
       pigeon.eyes,
       pigeon.food,
-      pigeon.accessories,
+      accessories,
       pigeon.stage,
       registryId,
     ],

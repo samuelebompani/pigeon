@@ -1,38 +1,35 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { hungerBand } from '@pigeon/shared';
-import { colors, fonts } from '../theme';
+import { useI18n } from '../i18n';
+import { useTheme } from '../theme';
+import { Txt } from '../ui/Txt';
 
-const BAND_COLORS: Record<string, string> = {
-  content: colors.green,
-  hungry: '#d08a3a',
-  desperate: colors.red,
-};
-
-export function HungerBar({ hunger, showLabel = true, label }: { hunger: number; showLabel?: boolean; label?: string }) {
+/** How well fed the pigeon is, the same everywhere: a full bar is a full tummy, so a snack makes it grow. */
+export function HungerBar({ hunger, large = false }: { hunger: number; large?: boolean }) {
+  const { colors } = useTheme();
+  const { t } = useI18n();
+  const full = Math.round(100 - Math.max(0, Math.min(100, hunger)));
   const band = hungerBand(hunger);
-  const pct = Math.max(0, Math.min(100, hunger));
+  const fill = { content: colors.neck, hungry: colors.beak, desperate: colors.pinkStrong }[band];
+  const text = t(`pigeon.hunger.${band}`);
   return (
-    <View style={styles.wrap}>
-      <View style={styles.track}>
-        <View style={[styles.fill, { width: `${pct}%`, backgroundColor: BAND_COLORS[band] }]} />
+    <View
+      style={large ? styles.large : styles.row} accessible accessibilityRole="progressbar" accessibilityLabel={`${text}. ${t('pigeon.tummy', { percent: full })}`}
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={full} testID="tummy"
+    >
+      {large ? <Txt variant="label">{text}</Txt> : null}
+      <View style={[styles.track, large ? styles.thick : styles.thin, { backgroundColor: colors.surface3 }]}>
+        <View style={{ height: '100%', borderRadius: 5, width: `${Math.max(4, full)}%`, backgroundColor: fill }} />
       </View>
-      {showLabel ? (
-        <Text style={styles.label}>{label ?? `${Math.round(pct)}%`}</Text>
-      ) : null}
+      {large ? null : <Txt variant="caption" color="muted">{text}</Txt>}
     </View>
   );
 }
-
 const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
-  track: {
-    flex: 1,
-    height: 8,
-    borderRadius: 999,
-    backgroundColor: colors.surface3,
-    overflow: 'hidden',
-  },
-  fill: { height: '100%', borderRadius: 999 },
-  label: { fontFamily: fonts.mono, fontSize: 12, color: colors.muted, minWidth: 38, textAlign: 'right' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'stretch' },
+  large: { gap: 6, alignSelf: 'stretch' },
+  track: { borderRadius: 5, overflow: 'hidden' },
+  thin: { flex: 1, height: 7 },
+  thick: { height: 10 },
 });

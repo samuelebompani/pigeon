@@ -1,14 +1,26 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { LOCALES, type Locale } from '@pigeon/shared';
 import { storage } from '../storage';
-import { dictionaries, type TranslationKey } from './translations';
+import { lookup, translate, type TranslationVars } from './translate';
+import type { TranslationKey } from './translations';
 
-const LANG_KEY = 'pigeon.lang';
+export type { TranslationKey } from './translations';
+export type { TranslationVars } from './translate';
+
+export const LANG_KEY = 'pigeon.lang';
+
+/** Key families whose last part comes from the server, so TypeScript cannot check it. */
+type DynamicKey = `${'sticker' | 'pip' | 'disappearing' | 'report.reason' | 'pigeon.stage' | 'pigeon.personality' | 'pigeon.trait' | 'pigeon.styleZone' | 'error'}.${string}`;
+
+export type Translate = (key: TranslationKey | DynamicKey, vars?: TranslationVars) => string;
 
 type I18nValue = {
   locale: Locale;
   setLocale: (locale: Locale) => void;
-  t: (key: TranslationKey | string, vars?: Record<string, string | number>) => string;
+  /** Typed keys. Pass `{ count }` to pick the `_one` / `_other` form. */
+  t: Translate;
+  /** For keys built from server data (sticker names, error codes...). Unknown keys come back as they are. */
+  tx: (key: string, vars?: TranslationVars) => string;
 };
 
 const I18nContext = createContext<I18nValue | null>(null);
@@ -29,15 +41,16 @@ export function I18nProvider({
   const [locale, setLocaleState] = useState<Locale>('it');
 
   useEffect(() => {
+    if (isLocale(userLocale)) {
+      setLocaleState(userLocale);
+      // Remembered so the login screen keeps the language after signing out.
+      void storage.set(LANG_KEY, userLocale);
+      return;
+    }
     let active = true;
-    (async () => {
-      if (isLocale(userLocale)) {
-        setLocaleState(userLocale);
-        return;
-      }
-      const stored = await storage.get(LANG_KEY);
+    void storage.get(LANG_KEY).then((stored) => {
       if (active && isLocale(stored)) setLocaleState(stored);
-    })();
+    });
     return () => {
       active = false;
     };
@@ -52,22 +65,10 @@ export function I18nProvider({
     [onUserLocaleChange],
   );
 
-  const t = useCallback(
-    (key: TranslationKey | string, vars?: Record<string, string | number>) => {
-      const table = dictionaries[locale] as Record<string, string>;
-      let text = table[key] ?? (dictionaries.it as Record<string, string>)[key] ?? key;
-      if (vars) {
-        for (const [name, value] of Object.entries(vars)) {
-          // Replacer function: avoids `$&` / `$'` in user content being interpreted as patterns.
-          text = text.replace(new RegExp(`:${name}\\b`, 'g'), () => String(value));
-        }
-      }
-      return text;
-    },
-    [locale],
-  );
-
-  const value = useMemo(() => ({ locale, setLocale, t }), [locale, setLocale, t]);
+  const value = useMemo<I18nValue>(() => {
+    const tx = (key: string, vars?: TranslationVars) => translate(locale, key, vars);
+    return { locale, setLocale, t: tx, tx };
+  }, [locale, setLocale]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
@@ -83,15 +84,10 @@ export function useErrorText() {
   return useCallback(
     (err: unknown): string => {
       const code = (err as { code?: string } | null)?.code;
-      if (code) {
-        const key = `error.${code}`;
-        const table = dictionaries[locale] as Record<string, string>;
-        if (table[key]) return table[key];
-      }
-      if (err instanceof Error && err.message && err.message !== code) {
-        if ((err as { code?: string }).code === 'common.network') return t('error.common.network');
-        return err.message;
-      }
+      const known = code ? lookup(locale, `error.${code}`) : null;
+      if (known) return known;
+      // Only the API's own messages are fit for people; anything else is a programming error.
+      if (err instanceof Error && err.name === 'ApiRequestError' && err.message) return err.message;
       return t('common.error');
     },
     [t, locale],

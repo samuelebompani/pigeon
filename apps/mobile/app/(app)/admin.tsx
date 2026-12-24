@@ -4,7 +4,6 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
-  StyleSheet,
   Text,
   View,
   useWindowDimensions,
@@ -14,19 +13,12 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import type { AdminStats } from '@pigeon/shared';
-import { Screen } from '../../src/components/Screen';
-import { Button } from '../../src/components/Button';
-import { api } from '../../src/api';
+import { Button, Header, IconButton, Screen, Segmented } from '../../src/ui';
+import { account, type AdminStatsV2 } from '../../src/settings/account';
+import { formatBytes } from '../../src/settings/logic';
 import { useAuth } from '../../src/auth';
 import { useErrorText, useI18n } from '../../src/i18n';
-import {
-  colors,
-  fonts,
-  radius,
-  shadow,
-  PIGEON_COLOR_SWATCH,
-  PIGEON_EYE_SWATCH,
-} from '../../src/theme';
+import { fonts, makeStyles, useTheme, PIGEON_COLOR_SWATCH, PIGEON_EYE_SWATCH, type ThemeColors } from '../../src/theme';
 import { formatTime } from '../../src/format';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -42,19 +34,18 @@ const FOOD_EMOJI: Record<string, string> = {
   semi: '🌻',
 };
 
-const HUNGER_COLORS = ['#4b9a6b', '#7da65c', '#d08a3a', '#c96945', colors.red];
+const hungerColors = (c: ThemeColors) => [c.green, c.neck, c.wood, c.beak, c.red];
 
-const STAGE_COLORS: Record<string, string> = {
-  baby: '#d99a3a',
-  young: '#5f8a5a',
-  adult: colors.primary,
-  elder: colors.violet,
-};
+const stageColors = (c: ThemeColors): Record<string, string> => ({ baby: c.beak, young: c.neck, adult: c.primary, elder: c.violet });
 
 type AdminTab = 'overview' | 'pigeons' | 'people' | 'safety';
 
 export default function AdminScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const HUNGER_COLORS = hungerColors(colors);
+  const STAGE_COLORS = stageColors(colors);
   const { session } = useAuth();
   const { t } = useI18n();
   const errorText = useErrorText();
@@ -63,7 +54,7 @@ export default function AdminScreen() {
   const twoColumns = width >= 700;
   const fourColumns = width >= 640;
 
-  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [stats, setStats] = useState<AdminStatsV2 | null>(null);
   const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -76,7 +67,7 @@ export default function AdminScreen() {
         return;
       }
       try {
-        const data = await api<AdminStats>('/api/admin/stats');
+        const data = await account.adminStats();
         setStats(data);
         setError(null);
       } catch (err) {
@@ -107,33 +98,20 @@ export default function AdminScreen() {
   ];
 
   return (
-    <Screen maxWidth={960} tone="clear" edges={['top', 'left', 'right', 'bottom']}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/profile' as never))}
-          hitSlop={10}
-          style={styles.headerBtn}
-          accessibilityRole="button"
-          accessibilityLabel={t('common.back')}
-        >
-          <Ionicons name="chevron-back" size={24} color={colors.textStrong} />
-        </Pressable>
-        <View style={{ flex: 1, alignItems: 'center', minWidth: 0 }}>
-          <Text style={styles.headerEyebrow}>{t('app.name')}</Text>
-          <Text style={styles.headerTitle}>{t('admin.title')}</Text>
-        </View>
-        <Pressable
-          onPress={() => {
-            setRefreshing(true);
-            void load(true);
-          }}
-          hitSlop={10}
-          style={styles.headerBtn}
-          accessibilityRole="button"
-          accessibilityLabel={t('admin.refresh')}
-        >
-          <Ionicons name="refresh" size={20} color={colors.primaryDeep} />
-        </Pressable>
+    <Screen maxWidth={960} tone="clear" edges={['top', 'left', 'right']}>
+      <View style={{ backgroundColor: colors.surface }}>
+        <Header
+          title={t('admin.title')}
+          right={(
+            <IconButton
+              icon="refresh" label={t('admin.refresh')} disabled={!isAdmin}
+              onPress={() => {
+                setRefreshing(true);
+                void load(true);
+              }}
+            />
+          )}
+        />
       </View>
 
       {!isAdmin ? (
@@ -189,22 +167,8 @@ export default function AdminScreen() {
           {error ? <Text style={styles.inlineError}>{error}</Text> : null}
 
           {/* Tabs */}
-          <View style={styles.tabs}>
-            {tabs.map((item) => {
-              const active = tab === item.key;
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => setTab(item.key)}
-                  style={[styles.tab, active ? styles.tabActive : null]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Ionicons name={item.icon} size={15} color={active ? colors.white : colors.primaryDeep} />
-                  <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>{item.label}</Text>
-                </Pressable>
-              );
-            })}
+          <View style={{ width: '100%' }}>
+            <Segmented<AdminTab> label={t('admin.title')} value={tab} onChange={setTab} options={tabs.map(({ key, label, icon }) => ({ value: key, label, icon: twoColumns ? icon : undefined }))} />
           </View>
 
           {tab === 'overview' ? (
@@ -215,15 +179,15 @@ export default function AdminScreen() {
                   icon="people-outline"
                   tint={colors.primary}
                   bg={colors.primarySoft}
-                  label={t('admin.usersTotal')}
+                  label={t('admin.kpiUsers')}
                   value={stats.users.total}
-                  hint={`+${stats.users.new7d} · 7g`}
+                  hint={`+${stats.users.new7d} · ${t('admin.short7d')}`}
                 />
                 <HeroStat
                   icon="chatbubbles-outline"
                   tint={colors.greenStrong}
                   bg={colors.greenSoft}
-                  label={t('admin.accepted')}
+                  label={t('admin.kpiChats')}
                   value={stats.chats.accepted}
                   hint={`${stats.chats.acceptanceRate}%`}
                 />
@@ -231,17 +195,17 @@ export default function AdminScreen() {
                   icon="chatbubble-ellipses-outline"
                   tint={colors.beakDeep}
                   bg={colors.beakSoft}
-                  label={t('admin.messagesTotal')}
+                  label={t('admin.kpiMessages')}
                   value={stats.messages.total}
-                  hint={`+${stats.messages.last24h} · 24h`}
+                  hint={`+${stats.messages.last24h} · 24 h`}
                 />
                 <HeroStat
                   icon="paw-outline"
                   tint={colors.woodStrong}
                   bg={colors.woodPale}
-                  label={t('admin.pigeonsTotal')}
+                  label={t('admin.kpiPigeons')}
                   value={stats.pigeons.total}
-                  hint={`+${stats.pigeons.new7d} · 7g`}
+                  hint={`+${stats.pigeons.new7d} · ${t('admin.short7d')}`}
                 />
               </View>
 
@@ -263,6 +227,22 @@ export default function AdminScreen() {
                     <SimpleBars points={stats.trends.users} color={colors.neck} height={92} />
                   </View>
                 </View>
+              </Card>
+
+              <Card icon="sparkles-outline" title={t('admin.v2.title')} style={styles.cardFull}>
+                <StatGrid
+                  columns={fourColumns ? 4 : 2}
+                  items={[
+                    { label: t('admin.v2.groups'), value: stats.groups?.total ?? 0 },
+                    { label: t('admin.v2.groupMembers'), value: stats.groups?.members ?? 0 },
+                    { label: t('admin.v2.polls'), value: stats.polls ?? 0 },
+                    { label: t('admin.v2.postcards'), value: stats.postcards ?? 0 },
+                    { label: t('admin.v2.secret'), value: stats.secretChats ?? 0 },
+                    { label: t('admin.v2.webPush'), value: stats.webPush ?? 0 },
+                    { label: t('admin.v2.files'), value: `${stats.media?.files ?? 0} · ${formatBytes(stats.media?.bytes ?? 0)}` },
+                    { label: t('admin.v2.free'), value: formatBytes(stats.media?.freeBytes ?? 0) },
+                  ]}
+                />
               </Card>
 
               {/* Pigeon registry quick summary */}
@@ -354,7 +334,7 @@ export default function AdminScreen() {
                             stats.pigeons.hunger.avgHunger >= 80
                               ? colors.red
                               : stats.pigeons.hunger.avgHunger >= 40
-                                ? '#d08a3a'
+                                ? colors.wood
                                 : colors.green,
                         },
                       ]}
@@ -379,7 +359,7 @@ export default function AdminScreen() {
                           ? t('admin.hungerHungry')
                           : t('admin.hungerDesperate'),
                     count: band.count,
-                    color: band.key === 'content' ? colors.green : band.key === 'hungry' ? '#d08a3a' : colors.red,
+                    color: band.key === 'content' ? colors.green : band.key === 'hungry' ? colors.wood : colors.red,
                   }))}
                 />
                 <Text style={styles.subLabel}>{t('admin.hungerDistribution')}</Text>
@@ -676,6 +656,7 @@ function HeroStat({
   tint: string;
   bg: string;
 }) {
+  const styles = useStyles();
   return (
     <View style={[styles.heroStat, { backgroundColor: bg, borderColor: `${tint}33` }]}>
       <View style={styles.heroTop}>
@@ -694,18 +675,6 @@ function HeroStat({
   );
 }
 
-function SectionHeader({ icon, title }: { icon: IconName; title: string }) {
-  return (
-    <View style={styles.sectionHeader}>
-      <View style={styles.sectionIcon}>
-        <Ionicons name={icon} size={15} color={colors.primaryDeep} />
-      </View>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      <View style={styles.sectionLine} />
-    </View>
-  );
-}
-
 function Card({
   title,
   icon,
@@ -717,6 +686,8 @@ function Card({
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
+  const styles = useStyles();
+  const { colors } = useTheme();
   return (
     <View style={[styles.card, style]}>
       <View style={styles.cardHead}>
@@ -739,6 +710,7 @@ function StatGrid({
   items: { label: string; value: number | string }[];
   columns?: number;
 }) {
+  const styles = useStyles();
   const basis = columns >= 5 ? '17%' : columns === 4 ? '22%' : columns === 3 ? '30%' : '46%';
   return (
     <View style={styles.statGrid}>
@@ -757,6 +729,7 @@ function StatGrid({
 }
 
 function StatRow({ label, value }: { label: string; value: number | string }) {
+  const styles = useStyles();
   return (
     <View style={styles.statRow}>
       <Text style={styles.statLabel}>{label}</Text>
@@ -772,6 +745,7 @@ function BarList({
   items: { key: string; label: string; count: number; color: string; leading?: ReactNode }[];
   emptyText?: string;
 }) {
+  const styles = useStyles();
   const visible = items.filter((item) => item.count > 0);
   if (visible.length === 0) {
     return emptyText ? <Text style={styles.mutedSmall}>{emptyText}</Text> : null;
@@ -801,6 +775,8 @@ function BarList({
 }
 
 function StackedBars({ points }: { points: AdminStats['trends']['messages'] }) {
+  const styles = useStyles();
+  const { colors } = useTheme();
   const max = Math.max(1, ...points.map((p) => p.total));
   return (
     <View style={styles.chart}>
@@ -842,13 +818,14 @@ function StackedBars({ points }: { points: AdminStats['trends']['messages'] }) {
 
 function SimpleBars({
   points,
-  color = colors.neck,
+  color,
   height = 120,
 }: {
   points: { date: string; count: number }[];
-  color?: string;
+  color: string;
   height?: number;
 }) {
+  const styles = useStyles();
   const max = Math.max(1, ...points.map((p) => p.count));
   return (
     <View style={[styles.chart, { height }]}>
@@ -877,6 +854,7 @@ function SimpleBars({
 }
 
 function LegendDot({ color, label }: { color: string; label: string }) {
+  const styles = useStyles();
   return (
     <View style={styles.legendItem}>
       <View style={[styles.legendDot, { backgroundColor: color }]} />
@@ -885,26 +863,7 @@ function LegendDot({ color, label }: { color: string; label: string }) {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  headerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
-  headerEyebrow: {
-    fontFamily: fonts.mono,
-    fontSize: 10,
-    color: colors.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-  },
-  headerTitle: { fontFamily: fonts.display, fontSize: 17, color: colors.textStrong },
+const useStyles = makeStyles(({ colors, radius, shadow }) => ({
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { fontFamily: fonts.semibold, fontSize: 17, color: colors.textStrong, textAlign: 'center' },
   mutedText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, textAlign: 'center', lineHeight: 20, maxWidth: 340 },
@@ -926,21 +885,6 @@ const styles = StyleSheet.create({
   },
   anonymousBadgeText: { fontFamily: fonts.semibold, fontSize: 11, color: colors.greenStrong },
   inlineError: { width: '100%', fontFamily: fonts.medium, fontSize: 12.5, color: colors.red },
-  tabs: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
-  tab: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.full,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tabText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.text },
-  tabTextActive: { color: colors.white },
   heroRow: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   heroStat: {
     flexGrow: 1,
@@ -962,28 +906,6 @@ const styles = StyleSheet.create({
   heroValue: { fontFamily: fonts.displayBold, fontSize: 27, color: colors.textStrong, letterSpacing: -0.4 },
   heroLabel: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.textStrong },
   heroHint: { fontFamily: fonts.mono, fontSize: 10.5 },
-  sectionHeader: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-  },
-  sectionIcon: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.primarySoft,
-  },
-  sectionTitle: {
-    fontFamily: fonts.display,
-    fontSize: 16,
-    color: colors.textStrong,
-    letterSpacing: -0.2,
-  },
-  sectionLine: { flex: 1, height: 1, backgroundColor: colors.border },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.xl,
@@ -1102,4 +1024,4 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   nameChipText: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.woodStrong },
-});
+}));

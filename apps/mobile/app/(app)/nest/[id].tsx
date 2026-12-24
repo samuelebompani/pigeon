@@ -1,872 +1,365 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import {
-  behaviourProfile,
-  hungerBand,
-  normalisePigeonStyle,
-  PIGEON_ACCESSORY_ZONES,
-  PIGEON_COLORS,
-  PIGEON_EYE_COLORS,
-  PIGEON_FOODS,
-  type ChatState,
-  type PigeonAction,
-  type PigeonAnimation,
-  type PigeonState,
-  type PigeonStyle,
-} from '@pigeon/shared';
-import { Screen } from '../../../src/components/Screen';
-import { Pip } from '../../../src/components/Pip';
-import { Button } from '../../../src/components/Button';
-import { HungerBar } from '../../../src/components/HungerBar';
-import { Avatar } from '../../../src/components/Avatar';
-import { PersonalityReveal } from '../../../src/components/PersonalityReveal';
-import { DovecoteSheet } from '../../../src/components/DovecoteSheet';
-import { api } from '../../../src/api';
+import { Animated, BackHandler, Platform, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { normalisePigeonStyle, PIGEON_NAME_MAX, unlocksAtLevel, type DovecotePigeon } from '@pigeon/shared';
+import { PigeonIcon } from '../../../src/art/icons';
+import { chatTitle, displayName, nest as nestActions, useChat, useNest, useSettings } from '../../../src/data';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { useAuth } from '../../../src/auth';
+import { goBack, openChat } from '../../../src/navigation';
+import { AdoptIntro, AdoptScene, AwayScene, Dovecote, EmptyNest, RequestCard, Reveal } from '../../../src/nest/Adopt';
+import { DressingRoom } from '../../../src/nest/DressingRoom';
+import { unlockNames } from '../../../src/nest/names';
+import { NestScene, type SceneHandle } from '../../../src/nest/NestScene';
+import {
+  AboutCard, ActionTiles, DiaryCard, DiarySheet, ErrandCard, LevelRing, LevelSheet, overScene, SouvenirShelf, useDiary, useShowError,
+} from '../../../src/nest/Panels';
+import { HungerBar } from '../../../src/components/HungerBar';
+import { useAway } from '../../../src/nest/useAway';
+import { useBusy, useStyleEditor } from '../../../src/nest/useNestActions';
 import { useRealtime } from '../../../src/realtime';
-import { useToast } from '../../../src/toast';
-import { colors, fonts, PIGEON_COLOR_SWATCH, PIGEON_EYE_SWATCH, radius, shadow } from '../../../src/theme';
-
-const FOOD_EMOJI: Record<string, string> = {
-  panettone: '🍰',
-  pandoro: '⭐',
-  pane: '🍞',
-  pizza: '🍕',
-  cornetto: '🥐',
-  biscotto: '🍪',
-  mais: '🌽',
-  semi: '🌻',
-};
-
-const ROAM_DISTANCE = 28;
+import { Button, EmptyState, IconButton, makeStyles, Screen, Skeleton, Txt, useBackCloses, useDialog, useTheme, useToast } from '../../../src/ui';
+import { NATIVE_DRIVER } from '../../../src/ui/hooks';
 
 export default function NestScreen() {
-  const params = useLocalSearchParams<{ id: string }>();
-  const chatId = Number(params.id);
+  const chatId = Number(useLocalSearchParams<{ id: string }>().id);
   const router = useRouter();
   const { t } = useI18n();
   const errorText = useErrorText();
-  const { showToast } = useToast();
-  const { session } = useAuth();
-
-  const [chat, setChat] = useState<ChatState | null>(null);
-  const [pigeon, setPigeon] = useState<PigeonState | null>(null);
-  const [style, setStyle] = useState<PigeonStyle | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [previewAnim, setPreviewAnim] = useState<PigeonAnimation | null>(null);
-  const [revealOpen, setRevealOpen] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [idleIndex, setIdleIndex] = useState(0);
-  const [roaming, setRoaming] = useState(false);
-  const [facingLeft, setFacingLeft] = useState(false);
-
-  const animTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const feedTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const roamTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const roamX = useRef(new Animated.Value(0)).current;
-  const roamPos = useRef(0);
-  // Style edits are applied optimistically and sent serially, coalescing rapid taps.
-  const styleQueueRef = useRef<{ running: boolean; pending: PigeonStyle | null }>({ running: false, pending: null });
-  const styleRef = useRef<PigeonStyle | null>(null);
-
-  const applyPigeon = useCallback((next: PigeonState | null) => {
-    setPigeon(next);
-    styleRef.current = next?.style ?? null;
-    setStyle(next?.style ?? null);
-  }, []);
-
-  const load = useCallback(
-    async (initial = false) => {
-      if (!Number.isFinite(chatId)) {
-        setError(t('error.chat.not_found'));
-        setLoading(false);
-        return;
-      }
-      try {
-        const state = await api<ChatState>(`/api/chats/${chatId}`);
-        setChat(state);
-        applyPigeon(state.pigeon);
-        setError(null);
-      } catch (err) {
-        if (initial) setError(errorText(err));
-        else showToast(errorText(err), { tone: 'error' });
-      } finally {
-        setLoading(false);
-      }
-    },
-    [applyPigeon, chatId, errorText, showToast, t],
-  );
-
-  useFocusEffect(
-    useCallback(() => {
-      void load(true);
-    }, [load]),
-  );
-
-  useEffect(
-    () => () => {
-      if (animTimer.current) clearTimeout(animTimer.current);
-      feedTimers.current.forEach(clearTimeout);
-      feedTimers.current = [];
-    },
-    [],
-  );
-
-  useRealtime((event) => {
-    if (!('chatId' in event) || event.chatId !== chatId) return;
-    if (event.type === 'pigeon:updated') {
-      setPigeon(event.pigeon);
-      const queue = styleQueueRef.current;
-      // Don't clobber local optimistic edits while a style save is still in flight.
-      if (!queue.running && queue.pending === null) {
-        styleRef.current = event.pigeon?.style ?? null;
-        setStyle(event.pigeon?.style ?? null);
-      }
-    } else if (event.type === 'message:new' && event.message.userId === null) {
-      // Pip cooed: briefly show the coo animation.
-      setPreviewAnim('coo');
-      if (animTimer.current) clearTimeout(animTimer.current);
-      animTimer.current = setTimeout(() => setPreviewAnim(null), 1800);
-    } else if (event.type === 'chat:updated') {
-      void load(false);
-    }
-  });
-
-  const playAnimation = useCallback((animation: PigeonAnimation, durationMs: number) => {
-    feedTimers.current.forEach(clearTimeout);
-    feedTimers.current = [];
-    setPreviewAnim(animation);
-    if (animTimer.current) clearTimeout(animTimer.current);
-    animTimer.current = setTimeout(() => setPreviewAnim(null), durationMs);
-  }, []);
-
-  // Each personality eats its own way: a peck then munching, a dance then munching, sleep then munching...
-  const playFeedSequence = useCallback(() => {
-    const sequence = behaviourProfile(pigeon?.personality, pigeon?.stage).feedAnimations;
-    if (animTimer.current) clearTimeout(animTimer.current);
-    feedTimers.current.forEach(clearTimeout);
-    feedTimers.current = [];
-    setPreviewAnim(sequence[0] ?? 'eat');
-    feedTimers.current.push(setTimeout(() => setPreviewAnim('eat'), 1300));
-    feedTimers.current.push(setTimeout(() => setPreviewAnim(null), 1300 + 2600));
-  }, [pigeon?.personality, pigeon?.stage]);
-
-  const pigeonAction = useCallback(
-    async (action: PigeonAction, successMessage?: string, extra?: Record<string, unknown>) => {
-      if (busy) return;
-      setBusy(action);
-      try {
-        await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action, ...extra } });
-        if (successMessage) showToast(successMessage, { tone: 'success' });
-        if (action === 'feed' && pigeon?.name) playFeedSequence();
-        // Refresh from the server so the UI updates even if a WebSocket event is missed.
-        await load(false);
-        if (action === 'accept') setRevealOpen(true);
-      } catch (err) {
-        showToast(errorText(err), { tone: 'error' });
-      } finally {
-        setBusy(null);
-      }
-    },
-    [busy, chatId, errorText, load, pigeon?.name, playFeedSequence, showToast],
-  );
-
-  const pickFromDovecote = useCallback(
-    (poolId: number) => {
-      setPickerOpen(false);
-      void pigeonAction('request', t('pigeon.requested'), { poolId });
-    },
-    [pigeonAction, t],
-  );
-
-  const syncStyleQueue = useCallback(async () => {
-    const queue = styleQueueRef.current;
-    if (queue.running) return;
-    queue.running = true;
-    try {
-      while (queue.pending) {
-        const payload = queue.pending;
-        queue.pending = null;
-        try {
-          await api(`/api/chats/${chatId}/pigeon`, { method: 'POST', body: { action: 'style', style: payload } });
-        } catch (err) {
-          queue.pending = null;
-          showToast(errorText(err), { tone: 'error' });
-          await load(false);
-          break;
-        }
-      }
-    } finally {
-      queue.running = false;
-    }
-  }, [chatId, errorText, load, showToast]);
-
-  const patchStyle = useCallback(
-    (patch: Partial<PigeonStyle>) => {
-      const base = styleRef.current;
-      if (!base) return;
-      const next = normalisePigeonStyle({ ...base, ...patch } as unknown as Record<string, unknown>);
-      styleRef.current = next;
-      setStyle(next);
-      styleQueueRef.current.pending = next;
-      void syncStyleQueue();
-    },
-    [syncStyleQueue],
-  );
-
-  const toggleAccessory = useCallback(
-    (zone: string, option: string | null) => {
-      const current = styleRef.current;
-      if (!current) return;
-      const zoneOptions = PIGEON_ACCESSORY_ZONES[zone] ?? [];
-      const others = current.accessories.filter((acc) => !zoneOptions.includes(acc));
-      const currentlySelected = current.accessories.find((acc) => zoneOptions.includes(acc)) ?? null;
-      const nextAccessories = option === null || option === currentlySelected ? others : [...others, option];
-      patchStyle({ accessories: nextAccessories });
-    },
-    [patchStyle],
-  );
-
-  const personalityKey = pigeon?.personality ?? 'chaotic';
-  const lifeStage = pigeon?.stage ?? 'adult';
-  const profile = useMemo(
-    () => behaviourProfile(personalityKey, lifeStage),
-    [personalityKey, lifeStage],
-  );
+  const { info, gone, error: chatError } = useChat(chatId);
+  const { nest, loading, error, refresh } = useNest(chatId);
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const [width, setWidth] = useState(0);
 
   useEffect(() => {
-    setIdleIndex(0);
-  }, [personalityKey]);
+    if (gone) goBack(router);
+  }, [gone, router]);
 
-  // While hanging out, Pip cycles through the animations that fit its personality.
+  // Accepted elsewhere: the progress comes with the next read.
+  const waitsForProgress = nest?.pigeon?.status === 'active' && !nest.progress;
   useEffect(() => {
-    if (!pigeon || pigeon.status !== 'active' || previewAnim) return;
-    const timer = setInterval(() => {
-      setIdleIndex((index) => (index + 1) % profile.idleAnimations.length);
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [pigeon?.status, personalityKey, previewAnim, profile]);
+    if (waitsForProgress) void refresh();
+  }, [waitsForProgress, refresh]);
 
-  const baseAnimation: PigeonAnimation = useMemo(() => {
-    if (!pigeon || pigeon.status !== 'active') return 'idle';
-    if (hungerBand(pigeon.hunger) === 'desperate') return 'sad';
-    return profile.idleAnimations[idleIndex % profile.idleAnimations.length];
-  }, [pigeon, profile, idleIndex]);
+  const onLayout = useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+  const closed = info !== null && (info.rawStatus !== 'accepted' || info.status === 'blocked');
+  const back = () => goBack(router, `/chat/${chatId}`);
 
-  const canRoam = Boolean(pigeon && pigeon.status === 'active' && baseAnimation !== 'sad' && !previewAnim);
-
-  // Pip occasionally strolls left and right around the nest.
-  useEffect(() => {
-    if (!canRoam) {
-      if (roamTimer.current) clearTimeout(roamTimer.current);
-      roamTimer.current = null;
-      roamX.stopAnimation();
-      roamX.setValue(0);
-      roamPos.current = 0;
-      setRoaming(false);
-      setFacingLeft(false);
-      return;
-    }
-    let cancelled = false;
-    const schedule = (delay: number) => {
-      if (roamTimer.current) clearTimeout(roamTimer.current);
-      roamTimer.current = setTimeout(() => {
-        if (cancelled) return;
-        const target = roamPos.current > 0 ? -ROAM_DISTANCE : ROAM_DISTANCE;
-        setFacingLeft(target < 0);
-        setRoaming(true);
-        Animated.timing(roamX, {
-          toValue: target,
-          duration: 3400,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }).start(({ finished }) => {
-          if (cancelled || !finished) return;
-          roamPos.current = target;
-          setRoaming(false);
-          schedule(4500 + Math.random() * 4500);
-        });
-      }, delay);
-    };
-    schedule(4500 + Math.random() * 4000);
-    return () => {
-      cancelled = true;
-      if (roamTimer.current) clearTimeout(roamTimer.current);
-      roamX.stopAnimation();
-    };
-  }, [canRoam, roamX]);
-
-  const displayAnimation: PigeonAnimation = previewAnim ?? (roaming ? 'walk' : baseAnimation);
-
-  if (loading && !chat) {
-    return (
-      <Screen>
-        <View style={styles.centered}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      </Screen>
+  let body: React.ReactNode;
+  if (closed) {
+    body = (
+      <Centered onBack={back}>
+        <EmptyState art={<EmptyNest />} title={t('pigeon.nest')} body={t('pigeon.notInChat')} action={{ title: t('pigeon.backToChat'), onPress: () => openChat(router, chatId) }} />
+      </Centered>
     );
-  }
-
-  if (!chat) {
-    return (
-      <Screen>
-        <View style={styles.centered}>
-          <Text style={styles.errorTitle}>{error ?? t('common.error')}</Text>
-          <Button
-            title={t('common.retry')}
-            onPress={() => {
-              setLoading(true);
-              void load(true);
-            }}
-          />
-          <Button title={t('common.back')} variant="secondary" onPress={() => router.replace('/home' as never)} />
-        </View>
-      </Screen>
-    );
-  }
-
-  const partner = chat.partner;
-  const name = pigeon?.status === 'active' && pigeon.name ? pigeon.name : t('avatar.pigeon');
-  const band = pigeon ? hungerBand(pigeon.hunger) : 'content';
-
-  return (
-    <Screen edges={['top', 'left', 'right', 'bottom']}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={() => (router.canGoBack() ? router.back() : router.replace(`/chat/${chatId}` as never))}
-          hitSlop={10}
-          style={styles.headerBtn}
-          accessibilityRole="button"
-          accessibilityLabel={t('common.back')}
-        >
-          <Ionicons name="chevron-back" size={24} color={colors.textStrong} />
-        </Pressable>
-        <View style={{ flex: 1, alignItems: 'center', minWidth: 0, paddingHorizontal: 6 }}>
-          <Text style={styles.headerEyebrow}>{t('pigeon.nest')}</Text>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {t('pigeon.nestTitle', { name })}
-          </Text>
-        </View>
-        <Pressable
-          onPress={() => router.push(`/chat/${chatId}` as never)}
-          hitSlop={10}
-          style={styles.headerBtn}
-          accessibilityRole="button"
-          accessibilityLabel={t('pigeon.backToChat')}
-        >
-          <Ionicons name="chatbubble-ellipses-outline" size={22} color={colors.primaryDeep} />
-        </Pressable>
+  } else if (!nest || width === 0) {
+    const failure = error ?? chatError;
+    body = failure && !loading ? (
+      <Centered onBack={back}>
+        <EmptyState art={<EmptyNest />} title={t('nest.loadFailed')} body={errorText(failure)} action={{ title: t('common.retry'), onPress: () => void refresh() }} />
+      </Centered>
+    ) : (
+      <View style={{ gap: 14 }}>
+        <Skeleton height={380} radius={0} />
+        <View style={{ paddingHorizontal: 16, gap: 14 }}><Skeleton height={88} radius={22} /><Skeleton height={90} radius={22} /></View>
       </View>
-
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {chat.rawStatus !== 'accepted' || chat.status === 'blocked' ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.mutedText}>{t('pigeon.notInChat')}</Text>
-            <Button title={t('pigeon.backToChat')} onPress={() => router.push(`/chat/${chatId}` as never)} />
-          </View>
-        ) : !pigeon ? (
-          <View style={styles.heroCard}>
-            <Pip animation="hop" size={170} />
-            <View style={styles.rowCenter}>
-              {session?.user ? (
-                <Avatar emoji={session.user.avatarEmoji} color={session.user.avatarColor} size={28} />
-              ) : null}
-              <Avatar emoji={partner.avatarEmoji} color={partner.avatarColor} size={28} />
-            </View>
-            <Text style={styles.emptyTitle}>{t('pigeon.adoptShort')}</Text>
-            <Text style={styles.mutedText}>{t('pigeon.adoptBody')}</Text>
-            <Button
-              title={t('pigeon.adopt')}
-              loading={busy === 'request'}
-              onPress={() => setPickerOpen(true)}
-            />
-          </View>
-        ) : pigeon.status === 'pending' ? (
-          <View style={styles.heroCard}>
-            <Pip
-              animation={pigeon.requestedByMe ? 'sleep' : 'hop'}
-              size={170}
-              style={pigeon.style}
-            />
-            <Text style={styles.emptyTitle}>{pigeon.name ?? t('avatar.pigeon')}</Text>
-            <View style={styles.chipRow}>
-              <View style={styles.chip}>
-                <Text style={styles.chipText}>
-                  {t(`pigeon.personality.${pigeon.personality ?? 'unknown'}`)}
-                </Text>
-              </View>
-              <View style={[styles.chip, styles.chipHunger]}>
-                <Text style={[styles.chipText, { color: colors.woodStrong }]}>
-                  {t(`pigeon.stage.${pigeon.stage ?? 'adult'}`)}
-                </Text>
-              </View>
-            </View>
-            <Text style={styles.mutedText}>
-              {pigeon.requestedByMe
-                ? t('pigeon.pendingWaiting', { username: partner.username })
-                : t('pigeon.pendingWants', { username: partner.username })}
-            </Text>
-            <Text style={styles.mutedSmall}>
-              {pigeon.requestedByMe ? t('pigeon.pendingWaitingBody') : t('pigeon.pendingWantsBody')}
-            </Text>
-            {pigeon.requestedByMe ? (
-              <Button
-                title={t('home.cancelRequest')}
-                variant="secondary"
-                loading={busy === 'cancel'}
-                onPress={() => pigeonAction('cancel', t('chat.requestCancelled'))}
-              />
-            ) : (
-              <View style={styles.rowButtons}>
-                <Button
-                  title={t('pigeon.acceptAdopt')}
-                  variant="success"
-                  loading={busy === 'accept'}
-                  onPress={() => pigeonAction('accept', t('pigeon.adopted'))}
-                />
-                <Button
-                  title={t('home.decline')}
-                  variant="danger"
-                  disabled={busy !== null}
-                  onPress={() => pigeonAction('decline', t('chat.requestDeclined'))}
-                />
-              </View>
-            )}
-          </View>
-        ) : (
-          <>
-            {/* Hero */}
-            <View style={styles.heroCard}>
-              <View style={styles.pipStage}>
-                <Animated.View style={{ transform: [{ translateX: roamX }] }}>
-                  <View style={{ transform: [{ scaleX: facingLeft ? -1 : 1 }] }}>
-                    <Pip animation={displayAnimation} size={200} style={style} speed={profile.animationSpeed} />
-                  </View>
-                </Animated.View>
-              </View>
-              <Text style={styles.name}>{name}</Text>
-              <View style={styles.chipRow}>
-                <View style={styles.chip}>
-                  <Text style={styles.chipText}>
-                    {t(`pigeon.personality.${pigeon.personality ?? 'unknown'}`)}
-                  </Text>
-                </View>
-                <View style={[styles.chip, styles.chipHunger]}>
-                  <Text style={[styles.chipText, { color: colors.woodStrong }]}>
-                    {t(`pigeon.hunger.${band}`)}
-                  </Text>
-                </View>
-                <View style={[styles.chip, styles.chipAge]}>
-                  <Text style={[styles.chipText, { color: colors.woodStrong }]}>
-                    {t(`pigeon.stage.${pigeon.stage ?? 'adult'}`)}
-                  </Text>
-                </View>
-              </View>
-
-              {/* What Pip is up to right now, narrated in character */}
-              <View style={styles.moodBox}>
-                <Text style={styles.moodText}>
-                  {t(`pigeon.mood.${personalityKey}.${band}`)}
-                </Text>
-              </View>
-
-              <Text style={styles.personalityDesc}>
-                {t(`pigeon.personalityDesc.${personalityKey}`)}
-              </Text>
-              <View style={styles.traitsRow}>
-                {[1, 2, 3].map((index) => (
-                  <View key={index} style={styles.traitChip}>
-                    <Text style={styles.traitChipText}>
-                      {t(`pigeon.trait.${personalityKey}.${index}`)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-
-              <View style={styles.hungerBox}>
-                <View style={styles.hungerRow}>
-                  <Text style={styles.hungerLabel}>{t('pigeon.hunger')}</Text>
-                  <Text style={styles.hungerValue}>
-                    {t('pigeon.hungerPercent', { percent: pigeon.hunger })}
-                  </Text>
-                </View>
-                <HungerBar hunger={pigeon.hunger} showLabel={false} />
-                {pigeon.hunger >= 100 ? (
-                  <Text style={styles.mutedSmall}>{t('pigeon.hungerFull')}</Text>
-                ) : null}
-              </View>
-
-              <View style={styles.rowButtons}>
-                <Button
-                  title={t('pigeon.feed', { name })}
-                  left={<Text style={{ fontSize: 16 }}>🌽</Text>}
-                  loading={busy === 'feed'}
-                  onPress={() => pigeonAction('feed', t('pigeon.fed', { name }))}
-                />
-                <Button
-                  title={t('pigeon.fly')}
-                  variant="secondary"
-                  onPress={() =>
-                    playAnimation(
-                      profile.flyAnimation,
-                      profile.flyAnimation === 'hop' ? 1700 : 2500,
-                    )
-                  }
-                />
-              </View>
-              {pigeon.pending ? null : (
-                <Button
-                  title={t('pigeon.swap')}
-                  variant="ghost"
-                  size="sm"
-                  onPress={() => setPickerOpen(true)}
-                />
-              )}
-            </View>
-
-            {/* Pending swap: the old pigeon leaves only if the partner accepts. */}
-            {pigeon.pending ? (
-              <View style={styles.requestCard}>
-                <View style={styles.requestHead}>
-                  <Pip
-                    animation={pigeon.pending.requestedByMe ? 'sleep' : 'hop'}
-                    size={96}
-                    style={pigeon.pending.candidate.style}
-                  />
-                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={styles.requestName} numberOfLines={1}>
-                      {pigeon.pending.candidate.name}
-                    </Text>
-                    <Text style={styles.mutedSmall}>
-                      {t(`pigeon.personality.${pigeon.pending.candidate.personality}`)} ·{' '}
-                      {t(`pigeon.stage.${pigeon.pending.candidate.stage}`)}
-                    </Text>
-                    <Text style={styles.mutedSmall}>
-                      {pigeon.pending.requestedByMe
-                        ? t('pigeon.pendingWaiting', { username: partner.username })
-                        : t('pigeon.pendingSwapWants', { username: partner.username })}
-                    </Text>
-                    <Text style={styles.mutedSmall}>
-                      {t('pigeon.pendingSwapNote', { name })}
-                    </Text>
-                  </View>
-                </View>
-                {pigeon.pending.requestedByMe ? (
-                  <Button
-                    title={t('home.cancelRequest')}
-                    variant="secondary"
-                    loading={busy === 'cancel'}
-                    onPress={() => pigeonAction('cancel', t('chat.requestCancelled'))}
-                  />
-                ) : (
-                  <View style={styles.rowButtons}>
-                    <Button
-                      title={t('home.accept')}
-                      variant="success"
-                      loading={busy === 'accept'}
-                      onPress={() => pigeonAction('accept', t('pigeon.adopted'))}
-                    />
-                    <Button
-                      title={t('home.decline')}
-                      variant="danger"
-                      disabled={busy !== null}
-                      onPress={() => pigeonAction('decline', t('chat.requestDeclined'))}
-                    />
-                  </View>
-                )}
-              </View>
-            ) : null}
-
-            {/* Style editor */}
-            {style ? (
-              <View style={styles.styleCard}>
-                <Text style={styles.sectionTitle}>{t('pigeon.styleTitle', { name })}</Text>
-                <Text style={styles.mutedSmall}>{t('pigeon.styleIntro', { name })}</Text>
-
-                <Text style={styles.groupTitle}>{t('pigeon.styleColor')}</Text>
-                <View style={styles.wrap}>
-                  {PIGEON_COLORS.map((color) => {
-                    const active = style.color === color;
-                    return (
-                      <Pressable
-                        key={color}
-                        onPress={() => patchStyle({ color })}
-                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                      >
-                        <View
-                          style={[
-                            styles.swatchDot,
-                            { backgroundColor: PIGEON_COLOR_SWATCH[color] },
-                            color === 'bianco' ? { borderWidth: 1, borderColor: colors.borderStrong } : null,
-                          ]}
-                        />
-                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
-                          {t(`pip.color.${color}`)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.groupTitle}>{t('pigeon.styleEyes')}</Text>
-                <View style={styles.wrap}>
-                  <Pressable
-                    onPress={() => patchStyle({ eyes: null })}
-                    style={[styles.swatchChip, style.eyes === null ? styles.swatchChipActive : null]}
-                    accessibilityRole="button"
-                  >
-                    <View style={[styles.swatchDot, styles.swatchDotNone]} />
-                    <Text style={[styles.swatchText, style.eyes === null ? styles.swatchTextActive : null]}>
-                      {t('pigeon.styleEyesDefault')}
-                    </Text>
-                  </Pressable>
-                  {PIGEON_EYE_COLORS.map((eye) => {
-                    const active = style.eyes === eye;
-                    return (
-                      <Pressable
-                        key={eye}
-                        onPress={() => patchStyle({ eyes: eye })}
-                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                      >
-                        <View style={[styles.swatchDot, { backgroundColor: PIGEON_EYE_SWATCH[eye] }]} />
-                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
-                          {t(`pip.eye.${eye}`)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.groupTitle}>{t('pigeon.styleFood')}</Text>
-                <View style={styles.wrap}>
-                  {PIGEON_FOODS.map((food) => {
-                    const active = style.food === food;
-                    return (
-                      <Pressable
-                        key={food}
-                        onPress={() => patchStyle({ food })}
-                        style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: active }}
-                      >
-                        <Text style={styles.foodEmoji}>{FOOD_EMOJI[food] ?? '🍽️'}</Text>
-                        <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
-                          {t(`pip.food.${food}`)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                {Object.entries(PIGEON_ACCESSORY_ZONES).map(([zone, options]) => {
-                  const selectedInZone = style.accessories.find((acc) => options.includes(acc)) ?? null;
-                  return (
-                    <View key={zone}>
-                      <Text style={styles.groupTitle}>{t(`pigeon.styleZone.${zone}`)}</Text>
-                      <View style={styles.wrap}>
-                        <Pressable
-                          onPress={() => toggleAccessory(zone, null)}
-                          style={[styles.swatchChip, selectedInZone === null ? styles.swatchChipActive : null]}
-                          accessibilityRole="button"
-                        >
-                          <Text style={[styles.swatchText, selectedInZone === null ? styles.swatchTextActive : null]}>
-                            {t('pigeon.styleNone')}
-                          </Text>
-                        </Pressable>
-                        {options.map((option) => {
-                          const active = selectedInZone === option;
-                          return (
-                            <Pressable
-                              key={option}
-                              onPress={() => toggleAccessory(zone, option)}
-                              style={[styles.swatchChip, active ? styles.swatchChipActive : null]}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected: active }}
-                            >
-                              <Text style={[styles.swatchText, active ? styles.swatchTextActive : null]}>
-                                {t(`pip.acc.${option}`)}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : null}
-          </>
-        )}
-      </ScrollView>
-
-      <PersonalityReveal visible={revealOpen} pigeon={pigeon} onClose={() => setRevealOpen(false)} />
-      <DovecoteSheet
-        visible={pickerOpen}
-        mode={pigeon?.status === 'active' ? 'swap' : 'adopt'}
-        busy={busy === 'request'}
-        onClose={() => setPickerOpen(false)}
-        onPick={pickFromDovecote}
-      />
+    );
+  } else {
+    const people = info ? { title: chatTitle(info), group: info.kind === 'group' } : { title: '', group: false };
+    body = <Nest key={nest.pigeon?.status === 'active' ? 'home' : 'empty'} chatId={chatId} width={width} partner={people.title} group={people.group} onBack={back} />;
+  }
+  return (
+    <Screen edges={['left', 'right']} maxWidth={920}>
+      <View style={[styles.root, { backgroundColor: colors.bg }]} onLayout={onLayout}>{body}</View>
     </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 8,
-    paddingVertical: 9,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  headerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
-  headerEyebrow: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.primary, textTransform: 'uppercase', letterSpacing: 1 },
-  headerTitle: { fontFamily: fonts.displayBold, fontSize: 17.5, color: colors.textStrong, letterSpacing: -0.3 },
-  scroll: { padding: 18, paddingBottom: 40, gap: 16 },
-  heroCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 30,
-    padding: 18,
-    alignItems: 'center',
-    gap: 10,
-    ...shadow.md,
-  },
-  pipStage: {
-    width: '100%',
-    height: 224,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 26,
-    backgroundColor: colors.primarySoft,
-    overflow: 'hidden',
-    marginBottom: 4,
-  },
-  name: { fontFamily: fonts.displayBold, fontSize: 28, color: colors.textStrong, letterSpacing: -0.6 },
-  chipRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', justifyContent: 'center' },
-  chip: {
-    backgroundColor: colors.primarySoft,
-    borderRadius: radius.full,
-    paddingHorizontal: 11,
-    paddingVertical: 4,
-  },
-  chipHunger: { backgroundColor: colors.woodSoft },
-  chipAge: { backgroundColor: colors.surface3 },
-  chipText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.primaryDeep },
-  moodBox: {
-    backgroundColor: colors.surface2,
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    maxWidth: 370,
-    marginTop: 2,
-  },
-  moodText: {
-    fontFamily: fonts.regular,
-    fontStyle: 'italic',
-    fontSize: 13.5,
-    lineHeight: 19.5,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  personalityDesc: {
-    fontFamily: fonts.regular,
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: colors.muted,
-    textAlign: 'center',
-    maxWidth: 360,
-  },
-  traitsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' },
-  traitChip: {
-    backgroundColor: colors.surface2,
-    borderRadius: radius.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  traitChipText: { fontFamily: fonts.medium, fontSize: 11.5, color: colors.text },
-  requestCard: {
-    backgroundColor: colors.neckSoft,
-    borderRadius: 26,
-    padding: 16,
-    gap: 10,
-  },
-  requestHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  requestName: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.woodStrong },
-  hungerBox: { width: '100%', gap: 5, marginTop: 4 },
-  hungerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  hungerLabel: { fontFamily: fonts.mono, fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.6 },
-  hungerValue: { fontFamily: fonts.semibold, fontSize: 13, color: colors.woodStrong },
-  rowButtons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'center' },
-  rowCenter: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: -10 },
-  emptyCard: {
-    backgroundColor: colors.surface2,
-    borderRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 24,
-    alignItems: 'center',
-    gap: 12,
-  },
-  emptyTitle: { fontFamily: fonts.display, fontSize: 20, color: colors.textStrong, textAlign: 'center' },
-  mutedText: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted, textAlign: 'center', lineHeight: 21, maxWidth: 360 },
-  mutedSmall: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.muted, lineHeight: 18 },
-  errorTitle: { fontFamily: fonts.semibold, fontSize: 16, color: colors.textStrong, textAlign: 'center' },
-  styleCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 30,
-    padding: 18,
-    gap: 8,
-    ...shadow.sm,
-  },
-  sectionTitle: { fontFamily: fonts.displayBold, fontSize: 19, color: colors.textStrong, letterSpacing: -0.3 },
-  groupTitle: {
-    fontFamily: fonts.mono,
-    fontSize: 10.5,
-    color: colors.primary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.9,
-    marginTop: 10,
-  },
-  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  swatchChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    minHeight: 40,
-    borderRadius: radius.full,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.surface2,
-  },
-  swatchChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  swatchDot: { width: 14, height: 14, borderRadius: 7 },
-  swatchDotNone: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: colors.faint, borderStyle: 'dashed' },
-  swatchText: { fontFamily: fonts.medium, fontSize: 13, color: colors.text },
-  swatchTextActive: { color: colors.white },
-  foodEmoji: { fontSize: 14 },
-});
+function Centered({ children, onBack }: { children: React.ReactNode; onBack: () => void }) {
+  const { t } = useI18n();
+  const { top } = useSafeAreaInsets();
+  return (
+    <View style={{ flex: 1, paddingTop: top }}>
+      <IconButton icon="chevron-back" label={t('common.back')} onPress={onBack} style={{ margin: 8 }} />
+      <View style={{ flex: 1, justifyContent: 'center' }}>{children}</View>
+    </View>
+  );
+}
+
+function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width: number; partner: string; group: boolean; onBack: () => void }) {
+  const router = useRouter();
+  const { t } = useI18n();
+  const { confirm, prompt } = useDialog();
+  const { showToast } = useToast();
+  const showError = useShowError();
+  const { me } = useSettings();
+  const { info } = useChat(chatId);
+  const { nest, refresh } = useNest(chatId);
+  const away = useAway(nest, refresh);
+  const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const focused = useIsFocused();
+  const styles = useStyles();
+  const { colors } = useTheme();
+  const { busy, run } = useBusy();
+
+  const pigeon = nest?.pigeon ?? null;
+  const active = pigeon?.status === 'active' ? pigeon : null;
+  const progress = nest?.progress ?? null;
+  const name = active?.name ?? t('avatar.pigeon');
+  const { style, change } = useStyleEditor(chatId, active?.style ?? null);
+  const [scenery, setScenery] = useState<string | null>(null);
+  const [wardrobe, setWardrobe] = useState(false);
+  const dressing = wardrobe && !away;
+  const closeWardrobe = useCallback(() => setWardrobe(false), []);
+  useEffect(() => {
+    if (away) setWardrobe(false);
+  }, [away]);
+  // Back puts the clothes away first, it does not leave the nest.
+  useBackCloses(dressing && focused, closeWardrobe);
+  useEffect(() => {
+    if (Platform.OS === 'web' || !dressing || !focused) return undefined;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeWardrobe();
+      return true;
+    });
+    return () => back.remove();
+  }, [dressing, focused, closeWardrobe]);
+  const [sheet, setSheet] = useState<'dovecote' | 'level' | 'diary' | 'reveal' | null>(null);
+  const [adopting, setAdopting] = useState<number | null>(null);
+  const [levelUp, setLevelUp] = useState<number | null>(null);
+  const scene = useRef<SceneHandle>(null);
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: NATIVE_DRIVER }), [scrollY]);
+
+  const diary = useDiary(chatId, `${progress?.level}|${progress?.errand?.completed}|${active?.name}|${progress?.souvenirs.reduce((n, s) => n + s.count, 0)}|${progress ? 1 : 0}`);
+
+  // --- What the others do shows up here at once ---------------------------------------------------------
+  const lastFed = useRef(0);
+  const hunger = useRef(active?.hunger ?? 0);
+  const nameOf = (userId: number | null) => {
+    const member = info?.members.find((m) => m.user.id === userId);
+    return member ? displayName(member.user) : info?.partner ? displayName(info.partner) : t('nest.someone');
+  };
+  useRealtime((event) => {
+    if (!('chatId' in event) || event.chatId !== chatId) return;
+    if (event.type === 'pigeon:petted' && event.userId !== me?.id) {
+      scene.current?.react('pet', t('nest.partnerPet', { who: nameOf(event.userId), name }));
+    } else if (event.type === 'pigeon:updated' && event.pigeon?.status === 'active') {
+      const before = hunger.current;
+      hunger.current = event.pigeon.hunger;
+      if (event.pigeon.hunger < before && Date.now() - lastFed.current > 4000 && event.pigeon.name === active?.name) {
+        scene.current?.react('feed', t('nest.partnerFed', { who: group ? t('nest.someone') : partner, name }));
+      }
+    } else if (event.type === 'pigeon:progress' && event.leveledUp) {
+      setLevelUp(event.progress.level);
+      scene.current?.celebrate();
+    }
+  });
+  useEffect(() => {
+    if (active) hunger.current = active.hunger;
+  }, [active]);
+
+  // "+10 XP" over its head when the bond grows.
+  const xp = useRef(progress?.xp ?? null);
+  useEffect(() => {
+    const now = progress?.xp ?? null;
+    if (now !== null && xp.current !== null && now > xp.current) scene.current?.floatText(`+${now - xp.current} XP`);
+    xp.current = now;
+  }, [progress?.xp]);
+
+  useEffect(() => {
+    if (levelUp === null) return undefined;
+    const timer = setTimeout(() => setLevelUp(null), 7000);
+    return () => clearTimeout(timer);
+  }, [levelUp]);
+
+  // --- What I do --------------------------------------------------------------------------------------------
+  const canPet = useRef(false);
+  canPet.current = Boolean(progress?.canPet);
+  const pet = useCallback(() => {
+    // It always enjoys it. The server only needs to know about the ones that count.
+    if (!canPet.current) return;
+    canPet.current = false;
+    nestActions.pet(chatId).catch((err: { code?: string }) => {
+      if (err?.code !== 'pigeon.pet_too_soon') showError(err);
+    });
+  }, [chatId, showError]);
+  const feed = useCallback(() => {
+    lastFed.current = Date.now();
+    nestActions.feed(chatId).catch(showError);
+  }, [chatId, showError]);
+
+  const pickScenery = (next: string) => {
+    setScenery(next);
+    void nestActions.scenery(chatId, next).catch(showError).finally(() => setScenery(null));
+  };
+  const adopt = (candidate: DovecotePigeon) => {
+    setAdopting(candidate.id);
+    void run('request', () => nestActions.adopt(chatId, candidate.id)).then((ok) => {
+      setAdopting(null);
+      if (ok) setSheet(null);
+    });
+  };
+  // Marked before the call: a first adoption replaces this component as soon as the pigeon is here.
+  const accept = () => {
+    reveals.add(chatId);
+    void run('accept', () => nestActions.accept(chatId)).then((ok) => {
+      if (!ok) reveals.delete(chatId);
+      else if (takeReveal(chatId)) setReveal(true);
+    });
+  };
+  const decline = () => void run('decline', () => nestActions.decline(chatId)).then((ok) => ok && showToast(t('nest.declined')));
+  const cancel = () => void run('cancel', () => nestActions.cancel(chatId)).then((ok) => ok && showToast(t('nest.withdrawn')));
+  const rename = async () => {
+    const next = await prompt({ title: t('nest.renameTitle'), body: t('nest.renameBody'), initial: active?.name ?? '', maxLength: PIGEON_NAME_MAX, confirmLabel: t('common.save') });
+    if (!next || next === active?.name) return;
+    if (await run('rename', () => nestActions.rename(chatId, next))) scene.current?.say(t('nest.renamed', { name: next }));
+  };
+  const swap = async () => {
+    if (await confirm({ title: t('pigeon.dovecoteSwapTitle'), body: t('nest.swapNote', { old: name }), confirmLabel: t('pigeon.dovecoteOpen') })) setSheet('dovecote');
+  };
+  const go = (where: 'chat' | 'game' | 'postcard') => {
+    if (where === 'chat') openChat(router, chatId);
+    else router.push(`/${where === 'game' ? 'games' : 'postcard'}/${chatId}` as never);
+  };
+
+  // The adoption swaps this component for a new one, so the first meeting is remembered outside of it.
+  const [reveal, setReveal] = useState(() => takeReveal(chatId));
+
+  const room = Math.min(window.height, 1100);
+  const sceneHeight = Math.round(dressing ? Math.max(270, Math.min(340, room * 0.4)) : Math.max(360, Math.min(500, room * 0.55)));
+  const twoColumns = width >= 720;
+  const top = insets.top + 8;
+
+  const topBar = (
+    <View pointerEvents="box-none" style={[styles.topBar, { paddingTop: top }]}>
+      {/* Once the page slides under it, the title gets a bar of its own. */}
+      <Animated.View pointerEvents="none" testID="nest-bar" style={[styles.bar, { opacity: dressing ? 0 : scrollY.interpolate({ inputRange: [sceneHeight - top - 110, sceneHeight - top - 70], outputRange: [0, 1], extrapolate: 'clamp' }) }]} />
+      <IconButton icon="chevron-back" label={t('common.back')} tone="soft" onPress={dressing ? closeWardrobe : onBack} style={styles.floating} iconSize={24} />
+      {active ? (
+        <View style={styles.nameTag}>
+          <Txt variant="title" numberOfLines={1} style={{ fontSize: 18, lineHeight: 22 }}>{name}</Txt>
+          <Txt variant="caption" color="muted" numberOfLines={1}>{`${t(`pigeon.personality.${active.personality ?? 'unknown'}`)} · ${t(`pigeon.stage.${active.stage}`)}`}</Txt>
+        </View>
+      ) : <View style={{ flex: 1 }} />}
+      {active && progress ? <LevelRing progress={progress} onPress={() => setSheet('level')} />
+        : <IconButton icon="chatbubble-ellipses-outline" label={t('pigeon.backToChat')} tone="soft" style={styles.floating} onPress={() => openChat(router, chatId)} />}
+    </View>
+  );
+
+  const sheets = (
+    <Dovecote visible={sheet === 'dovecote'} swap={active !== null} busyId={adopting} onClose={() => setSheet(null)} onPick={adopt} />
+  );
+
+  if (!active || !style) {
+    const pending = pigeon?.pending ?? null;
+    const asked = pending ? { ...pending.candidate, requestedByMe: pending.requestedByMe }
+      : pigeon ? { name: name === t('avatar.pigeon') ? pigeon.name ?? name : name, personality: pigeon.personality ?? 'chaotic', stage: pigeon.stage, style: pigeon.style, requestedByMe: pigeon.requestedByMe } as const
+        : null;
+    return (
+      <>
+        <Animated.ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 28 }}>
+          <AdoptScene width={width} height={Math.round(sceneHeight * (asked ? 0.66 : 0.84))} candidates={asked ? [] : nest?.candidates ?? []} onOpen={() => setSheet('dovecote')} />
+          <View style={[styles.lift, { padding: 20 }]}>
+            {asked ? (
+              <RequestCard pigeon={asked} currentName={null} who={group ? t('nest.someone') : partner} group={group} busy={busy} onAccept={accept} onDecline={decline} onCancel={cancel} />
+            ) : <AdoptIntro onOpen={() => setSheet('dovecote')} />}
+          </View>
+        </Animated.ScrollView>
+        {topBar}
+        {sheets}
+      </>
+    );
+  }
+
+  const cards = [
+    progress ? <ErrandCard key="errand" progress={progress} name={name} onGo={go} /> : null,
+    progress ? <SouvenirShelf key="shelf" souvenirs={progress.souvenirs} name={name} perRow={width < 340 ? 3 : 4} /> : null,
+  ];
+  const cardsRight = [
+    <DiaryCard key="diary" diary={diary} onOpen={() => setSheet('diary')} />,
+    <AboutCard key="about" pigeon={active} name={name} canSwap={!active.pending && !away} onRename={() => void rename()} onSwap={() => void swap()} />,
+  ];
+
+  return (
+    <>
+      <Animated.ScrollView onScroll={onScroll} scrollEventThrottle={16} stickyHeaderIndices={dressing ? [0] : undefined} contentContainerStyle={{ paddingBottom: insets.bottom + 28 }}>
+        <View>
+          {away ? <AwayScene width={width} height={sceneHeight} scenery={progress?.scenery ?? 'rooftop'} /> : <NestScene
+            ref={scene} pigeon={active} style={normalisePigeonStyle(style)} scenery={scenery ?? progress?.scenery ?? 'rooftop'} width={width} height={sceneHeight}
+            active={focused} topInset={top} onPet={pet} onFeed={feed} quiet={dressing} scrollY={dressing ? undefined : scrollY}
+          />}
+        </View>
+        <View style={[styles.lift, dressing ? { marginTop: 0, borderTopLeftRadius: 0, borderTopRightRadius: 0 } : null]}>
+          {dressing && progress ? (
+            <DressingRoom style={style} stage={active.stage} scenery={scenery ?? progress.scenery} level={progress.level} kept={progress.kept} onStyle={change} onScenery={pickScenery} onClose={closeWardrobe} />
+          ) : (
+            <>
+              {levelUp ? (
+                <View style={styles.levelUp} accessibilityLiveRegion="polite">
+                  <PigeonIcon name="level" size={34} color="#5A1F33" accent="#FFFFFF" />
+                  <View style={{ flex: 1 }}>
+                    <Txt variant="title" color="onPink">{t('nest.levelUp', { level: levelUp })}</Txt>
+                    <Txt variant="label" color="onPink">
+                      {unlockNames(unlocksAtLevel(levelUp), t) ? t('nest.levelUpNew', { things: unlockNames(unlocksAtLevel(levelUp), t) }) : t('nest.levelUpBody', { name })}
+                    </Txt>
+                  </View>
+                </View>
+              ) : null}
+              {active.pending ? (
+                <RequestCard pigeon={{ ...active.pending.candidate, requestedByMe: active.pending.requestedByMe }} currentName={name} who={group ? t('nest.someone') : partner}
+                  group={group} busy={busy} onAccept={accept} onDecline={decline} onCancel={cancel} />
+              ) : null}
+              {away ? (
+                <View style={styles.away} accessibilityLiveRegion="polite">
+                  <PigeonIcon name="postcards" size={30} color={colors.primaryDeep} accent={colors.pink} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Txt variant="title">{t('nest.awayTitle', { name })}</Txt>
+                    <Txt color="muted" testID="nest-back-at">{away.back}</Txt>
+                  </View>
+                </View>
+              ) : null}
+              <HungerBar hunger={active.hunger} large />
+              {away ? null : <Txt color="muted">{t(`pigeon.mood.${active.personality ?? 'chaotic'}.${active.hunger >= 80 ? 'desperate' : active.hunger >= 40 ? 'hungry' : 'content'}` as 'pigeon.mood.lazy.content')}</Txt>}
+              <ActionTiles actions={[
+                { key: 'postcard', icon: 'postcards', label: t('nest.postcard'), disabled: away !== null, onPress: () => go('postcard') },
+                { key: 'games', icon: 'games', label: t('nest.games'), disabled: away !== null, onPress: () => go('game') },
+                { key: 'dress', icon: 'shirt', label: t('nest.dress'), disabled: away !== null, onPress: () => setWardrobe(true) },
+                { key: 'diary', icon: 'diary', label: t('nest.diary'), onPress: () => setSheet('diary') },
+              ]} />
+              {twoColumns ? (
+                <View style={styles.columns}><View style={styles.column}>{cards}</View><View style={styles.column}>{cardsRight}</View></View>
+              ) : [...cards, ...cardsRight]}
+              {away ? null : <Button title={t('nest.fly')} icon="paper-plane-outline" variant="ghost" onPress={() => scene.current?.fly()} />}
+            </>
+          )}
+        </View>
+      </Animated.ScrollView>
+      {topBar}
+      {sheets}
+      {progress ? <LevelSheet visible={sheet === 'level'} onClose={() => setSheet(null)} progress={progress} /> : null}
+      <DiarySheet visible={sheet === 'diary'} onClose={() => setSheet(null)} name={name} diary={diary} />
+      <Reveal visible={reveal} pigeon={active} onClose={() => setReveal(false)} />
+    </>
+  );
+}
+
+const reveals = new Set<number>();
+const takeReveal = (chatId: number) => reveals.delete(chatId);
+
+const useStyles = makeStyles(({ colors, shadow }) => ({
+  root: { flex: 1, overflow: 'hidden' },
+  bar: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: colors.bg, borderBottomWidth: 1, borderBottomColor: colors.border },
+  away: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: colors.primarySoft, borderRadius: 22, padding: 16 },
+  topBar: { position: 'absolute', left: 0, right: 0, top: 0, paddingHorizontal: 12, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  // Over a picture that may be a night sky: lighter than the page, with an edge.
+  floating: { ...overScene(colors), ...shadow.sm },
+  nameTag: { flexShrink: 1, marginRight: 'auto', ...overScene(colors), borderRadius: 22, paddingHorizontal: 16, paddingVertical: 5, minHeight: 44, justifyContent: 'center', ...shadow.sm },
+  // The page slides over the lower edge of the picture.
+  lift: { marginTop: -22, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: colors.bg, padding: 16, paddingTop: 20, gap: 14 },
+  columns: { flexDirection: 'row', gap: 14, alignItems: 'flex-start' },
+  column: { flex: 1, minWidth: 0, gap: 14 },
+  levelUp: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.pink, borderRadius: 22, padding: 14 },
+}));

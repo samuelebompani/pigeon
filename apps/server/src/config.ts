@@ -36,7 +36,11 @@ export const config = {
   smtpUser: env('SMTP_USER', ''),
   smtpPass: env('SMTP_PASS', ''),
   smtpFrom: env('SMTP_FROM', 'Pigeon <no-reply@pigeon.local>'),
-  // Voice notes: files on disk under uploadDir, metadata in Postgres.
+  // Media: files on disk under uploadDir, metadata in Postgres.
   uploadDir: env('UPLOAD_DIR', './uploads'),
   voiceMaxBytes: Number(env('VOICE_MAX_BYTES', String(5 * 1024 * 1024))),
+  // Total uploads one account may keep on the server.
+  mediaQuotaBytes: Number(env('MEDIA_QUOTA_BYTES', String(2 * 1024 ** 3))),
+  // Uploads are refused when less than this is free: Postgres shares the same disk.
+  mediaMinFreeBytes: Number(env('MEDIA_MIN_FREE_BYTES', String(2 * 1024 ** 3))),
 };

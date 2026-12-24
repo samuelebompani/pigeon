@@ -21,16 +21,25 @@
 	# HTML is never cached long, so a deploy is picked up on the next reload/launch.
 	handle {
 		root * /srv
+		# File names contain a content hash, so these never change.
+		@hashed path /_expo/static/* /assets/*
+		header Cache-Control "no-cache"
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
 		try_files {path} /index.html
 		file_server
-		header Cache-Control "no-cache"
 	}
 
 	# Service worker and manifest must always be revalidated too.
 	@meta path /sw.js /manifest.json
 	header @meta Cache-Control "no-cache"
 
+	# Injected script is the main threat to keys and sessions in a browser: only our own files may run.
+	# The API sets its own, stricter policy on uploaded files.
+	@pages not path /api/*
+	header @pages Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: https:; media-src 'self' blob:; connect-src 'self' blob: data: wss://{$DOMAIN}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 	header {
+		Strict-Transport-Security "max-age=31536000"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy strict-origin-when-cross-origin

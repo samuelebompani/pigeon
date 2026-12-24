@@ -20,6 +20,6 @@ tar --exclude-vcs \
     --exclude='./node_modules' --exclude='*/node_modules' \
     --exclude='*/dist' --exclude='./.expo' --exclude='*/.expo' \
     --exclude='./.env' --exclude='./apps/server/.env' --exclude='./apps/mobile/.env' \
-    --exclude='*.log' \
+    --exclude='*.log' --exclude='./backups' --exclude='./uploads' \
     -czf - . | ssh "${SSH_ARGS[@]}" "$TARGET" \
-  "flock /tmp/pigeon-deploy.lock bash -c 'mkdir -p \"$REMOTE_DIR\" && tar -xzf - -C \"$REMOTE_DIR\" && bash \"$REMOTE_DIR/deploy/remote-deploy.sh\"'"
+  "mkdir -p '$REMOTE_DIR' && flock /tmp/pigeon-deploy.lock bash -c 'rm -rf \"$REMOTE_DIR/.incoming\" && mkdir \"$REMOTE_DIR/.incoming\" && tar -xzf - -C \"$REMOTE_DIR/.incoming\" && bash \"$REMOTE_DIR/.incoming/deploy/install.sh\" \"$REMOTE_DIR\"'"

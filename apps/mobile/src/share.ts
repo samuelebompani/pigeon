@@ -1,8 +1,7 @@
 import { Platform, Share } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
 import { APP_URL } from './config';
-
-type Translate = (key: string, vars?: Record<string, string | number>) => string;
+import type { Translate } from './i18n';
+import { getClipboard } from './native-modules';
 
 export type ShareOutcome = 'shared' | 'dismissed' | 'copied';
 
@@ -10,9 +9,13 @@ export function inviteMessage(t: Translate, username: string): string {
   return t('profile.shareMessage', { username, url: APP_URL });
 }
 
-export async function copyInvite(message: string): Promise<void> {
-  await Clipboard.setStringAsync(message);
+export async function copyText(text: string): Promise<void> {
+  const Clipboard = getClipboard();
+  if (!Clipboard) throw new Error('Clipboard is not available');
+  await Clipboard.setStringAsync(text);
 }
+
+export const copyInvite = copyText;
 
 /**
  * Opens the native share sheet. On browsers without Web Share support
@@ -26,7 +29,7 @@ export async function shareInvite(message: string, title: string): Promise<Share
   } catch (err) {
     if ((err as { name?: string } | null)?.name === 'AbortError') return 'dismissed';
     if (Platform.OS === 'web') {
-      await Clipboard.setStringAsync(message);
+      await copyText(message);
       return 'copied';
     }
     throw err;

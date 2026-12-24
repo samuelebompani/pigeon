@@ -26,6 +26,8 @@ async function api(method, path, { token, body, ip } = {}) {
     method,
     headers: {
       'content-type': 'application/json',
+      // This script walks through the current app's journeys; review.test.ts covers what old apps get.
+      'x-pigeon-client': '2',
       ...(ip ? { 'x-forwarded-for': ip } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
@@ -99,7 +101,10 @@ assert(noAuth.status === 401 && noAuth.data.error.code === 'auth.required', 'pro
 const refreshed = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
 assert(refreshed.status === 200 && refreshed.data.refreshToken !== login.data.refreshToken, 'refresh rotates token');
 const replay = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
-assert(replay.status === 401, 'old refresh token rejected');
+assert(replay.data.refreshToken === refreshed.data.refreshToken, 'a retried refresh within a minute repeats its answer');
+runSql(`UPDATE refresh_tokens SET rotated_at = NOW() - INTERVAL '61 seconds' WHERE user_id = ${login.data.user.id}`);
+const lateReplay = await api('POST', '/api/auth/refresh', { body: { refreshToken: login.data.refreshToken } });
+assert(lateReplay.status === 401, 'old refresh token rejected after the grace minute');
 
 // consent, active sessions and data export
 const noTerms = await api('POST', '/api/auth/register', { ip: 'test-ip-3', body: { username: `noterms_${suffix}`, password } });
@@ -330,7 +335,7 @@ const react = await api('POST', `/api/messages/${msg1.data.message.id}/reactions
 assert(react.status === 200 && react.data.message.reactions.length === 1 && react.data.message.reactions[0].mine === true, 'add reaction');
 const reactEv = await wsB.waitFor((e) => e.type === 'message:updated' && e.message.id === msg1.data.message.id && e.message.reactions.length === 1);
 assert(reactEv.message.reactions[0].mine === false && reactEv.message.reactions[0].emoji === '❤️', 'reaction broadcast is viewer-personalised');
-const reactBad = await api('POST', `/api/messages/${msg1.data.message.id}/reactions`, { token: a.accessToken, body: { emoji: '💩' } });
+const reactBad = await api('POST', `/api/messages/${msg1.data.message.id}/reactions`, { token: a.accessToken, body: { emoji: 'abc' } });
 assert(reactBad.status === 400, 'invalid reaction rejected');
 const reactToggle = await api('POST', `/api/messages/${msg1.data.message.id}/reactions`, { token: a.accessToken, body: { emoji: '❤️' } });
 assert(reactToggle.data.message.reactions.length === 0, 'same reaction toggles off');
@@ -344,7 +349,7 @@ const stickerBad = await api('POST', `/api/chats/${chatId}/messages`, { token: a
 assert(stickerBad.status === 400, 'invalid sticker rejected');
 const emptyMsg = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: '   ' } });
 assert(emptyMsg.status === 400 && emptyMsg.data.error.code === 'chat.message_invalid', 'empty message rejected');
-const longMsg = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: 'x'.repeat(1001) } });
+const longMsg = await api('POST', `/api/chats/${chatId}/messages`, { token: a.accessToken, body: { content: 'x'.repeat(4001) } });
 assert(longMsg.status === 400 && longMsg.data.error.code === 'chat.message_too_long', 'too long message rejected');
 
 // pin
@@ -377,7 +382,7 @@ const pAcceptOwn = await api('POST', `/api/chats/${chatId}/pigeon`, { token: a.a
 assert(pAcceptOwn.status === 409 && pAcceptOwn.data.error.code === 'pigeon.conflict_own_request_accept', 'cannot accept own pigeon request');
 const pAccept = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'accept' } });
 assert(pAccept.status === 200, 'pigeon accepted');
-const cooEv = await wsA.waitFor((e) => e.type === 'message:new' && e.message.userId === null);
+const cooEv = await wsA.waitFor((e) => e.type === 'message:new' && e.message.authorKind === 'pigeon');
 assert(cooEv.message.content.length > 0, 'pigeon coos on acceptance');
 const pActive = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.status === 'active');
 assert(pActive.pigeon.name && pActive.pigeon.personality && pActive.pigeon.hunger === 30, 'active pigeon has name, personality, hunger');
@@ -443,28 +448,28 @@ assert(Number(runSql(`SELECT adoptions FROM pigeon_registry WHERE id = ${oldReg}
 // backdate last_spoke_at and old coos so the feed "nom" is allowed
 // (5 minute gap rule + hourly pigeon message cap)
 const setPigeon = (sql) => execSync(`${DB_EXEC} -tAc "${sql}"`, { encoding: 'utf8' }).trim();
-setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND user_id IS NULL`);
+setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND author_kind = 'pigeon'`);
 setPigeon(`UPDATE pigeons SET last_spoke_at = NOW() - INTERVAL '10 minutes' WHERE chat_id = ${chatId}`);
 
 const feed = await api('POST', `/api/chats/${chatId}/pigeon`, { token: a.accessToken, body: { action: 'feed' } });
 assert(feed.status === 200, 'feed pigeon');
 const pFed = await wsA.waitFor((e) => e.type === 'pigeon:updated' && e.pigeon && e.pigeon.hunger === 0);
 assert(pFed.pigeon.hunger === 0, 'hunger reduced by 40 (clamped to 0)');
-const fedMsgId = Number(setPigeon(`SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ${chatId} AND user_id IS NULL`));
+const fedMsgId = Number(setPigeon(`SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ${chatId} AND author_kind = 'pigeon'`));
 assert(fedMsgId > cooEv.message.id, 'pigeon sends fed message');
 
 // feeding again right away does not spam messages
 const feed2 = await api('POST', `/api/chats/${chatId}/pigeon`, { token: a.accessToken, body: { action: 'feed' } });
 assert(feed2.status === 200, 'feed again');
 await new Promise((r) => setTimeout(r, 300));
-const pigeonMsgsNow = wsB.events.filter((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > fedMsgId).length;
+const pigeonMsgsNow = wsB.events.filter((e) => e.type === 'message:new' && e.message.authorKind === 'pigeon' && e.message.id > fedMsgId).length;
 assert(pigeonMsgsNow === 0, 'second feed inside 2 minutes sends no extra pigeon message');
 
 // spontaneous coo ticker: make Pip desperate and quiet for hours (and age earlier
 // coos out of the hourly cap so the background tick is allowed to speak)
-setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND user_id IS NULL`);
+setPigeon(`UPDATE messages SET created_at = NOW() - INTERVAL '2 hours' WHERE chat_id = ${chatId} AND author_kind = 'pigeon'`);
 setPigeon(`UPDATE pigeons SET hunger = 90, hunger_updated_at = NOW(), last_spoke_at = NOW() - INTERVAL '3 hours' WHERE chat_id = ${chatId}`);
-const tickCoo = await wsB.waitFor((e) => e.type === 'message:new' && e.message.userId === null && e.message.id > fedMsgId, 8000);
+const tickCoo = await wsB.waitFor((e) => e.type === 'message:new' && e.message.authorKind === 'pigeon' && e.message.id > fedMsgId, 8000);
 assert(/[a-z]/i.test(tickCoo.message.content), 'hungry pigeon coos from background ticker');
 
 // disappearing messages expire via ticker
@@ -478,16 +483,16 @@ setPigeon(`UPDATE messages SET expires_at = NOW() - INTERVAL '1 second' WHERE id
 const goneEv = await wsB.waitFor((e) => e.type === 'message:removed' && e.messageId === ephemeral.data.message.id, 13000);
 assert(Boolean(goneEv), 'expired message removed over ws');
 
-const style = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'style', style: { color: 'rosa', eyes: 'viola', food: 'pizza', accessories: ['crown', 'shoes', 'bogus'] } } });
+const style = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'style', style: { color: 'marrone', eyes: 'viola', food: 'biscotto', accessories: ['beanie', 'shoes', 'bogus'] } } });
 assert(style.status === 200, 'style updated');
 // Match the exact style change: a swap earlier in the test may also have had color 'rosa'.
 const pStyled = await wsA.waitFor(
   (e) => e.type === 'pigeon:updated' && e.pigeon
-    && e.pigeon.style.color === 'rosa' && e.pigeon.style.food === 'pizza'
-    && e.pigeon.style.accessories.includes('crown'),
+    && e.pigeon.style.color === 'marrone' && e.pigeon.style.food === 'biscotto'
+    && e.pigeon.style.accessories.includes('beanie'),
 );
-assert(JSON.stringify(pStyled.pigeon.style.accessories) === JSON.stringify(['crown', 'shoes']) && pStyled.pigeon.style.food === 'pizza', 'style normalised');
-assert(runSql(`SELECT color || ':' || food || ':' || COALESCE(accessories, '') FROM pigeon_registry WHERE id = ${candidateReg}`) === 'rosa:pizza:crown,shoes', 'registry mirrors style changes');
+assert(JSON.stringify(pStyled.pigeon.style.accessories) === JSON.stringify(['beanie', 'shoes']) && pStyled.pigeon.style.food === 'biscotto', 'style normalised');
+assert(runSql(`SELECT color || ':' || food || ':' || COALESCE(accessories, '') FROM pigeon_registry WHERE id = ${candidateReg}`) === 'marrone:biscotto:beanie,shoes', 'registry mirrors style changes');
 const styleBad = await api('POST', `/api/chats/${chatId}/pigeon`, { token: b.accessToken, body: { action: 'decline' } });
 assert(styleBad.status === 409 && styleBad.data.error.code === 'pigeon.conflict_no_pending', 'decline on active pigeon conflicts');
 

@@ -38,6 +38,15 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-Pigeon <no-reply@pigeon.local>}
       UPLOAD_DIR: /data/uploads
+      # Storage per person, and free disk space below which uploads are refused (bytes, default 2 GB each).
+      MEDIA_QUOTA_BYTES: ${MEDIA_QUOTA_BYTES:-2147483648}
+      MEDIA_MIN_FREE_BYTES: ${MEDIA_MIN_FREE_BYTES:-2147483648}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     volumes:
       - uploads:/data/uploads
     depends_on:

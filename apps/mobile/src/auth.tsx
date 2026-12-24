@@ -1,16 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { Me, RegisterPayload, SessionPayload } from '@pigeon/shared';
-import { api, getApiSession, setApiSession, setSessionChangeHandler, type Session } from './api';
+import { Platform } from 'react-native';
+import type { Me, MePatchV2, RegisterPayload, SessionPayload } from '@pigeon/shared';
+import { api, getApiSession } from './api';
+import { http, onSessionChange, readStoredSession, SESSION_KEY } from './data/client';
+import type { Session } from './data/http';
 import { unregisterPush } from './push';
+import { LANG_KEY } from './i18n';
 import { storage } from './storage';
-
-const SESSION_KEY = 'pigeon.session';
 
 type AuthValue = {
   session: Session | null;
   booting: boolean;
   login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string, email: string | undefined, acceptTerms: boolean) => Promise<string[]>;
+  register: (username: string, password: string, email: string | undefined, acceptTerms: boolean, displayName?: string) => Promise<string[]>;
   recover: (username: string, code: string, newPassword: string) => Promise<void>;
   requestEmailRecovery: (identifier: string) => Promise<void>;
   recoverWithEmail: (identifier: string, code: string, newPassword: string) => Promise<void>;
@@ -18,7 +20,7 @@ type AuthValue = {
   clearPendingRecoveryCodes: () => void;
   logout: () => Promise<void>;
   applySession: (next: Session) => Promise<void>;
-  updateUser: (patch: Partial<Pick<Me, 'username' | 'avatarEmoji' | 'avatarColor' | 'notifyMessages' | 'notifyPigeon' | 'readReceipts' | 'showLastSeen' | 'locale'>>) => Promise<Me>;
+  updateUser: (patch: Partial<Pick<Me, 'username' | 'avatarEmoji' | 'avatarColor' | 'notifyMessages' | 'notifyPigeon' | 'readReceipts' | 'showLastSeen' | 'locale'>> & MePatchV2) => Promise<Me>;
   deleteAccount: (password: string) => Promise<void>;
 };
 
@@ -29,60 +31,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [booting, setBooting] = useState(true);
   const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[] | null>(null);
 
-  const persist = useCallback(async (next: Session | null) => {
-    setApiSession(next);
+  const persist = useCallback(async (next: Session | null, codes: string[] | null = null) => {
+    http.setSession(next);
     setSessionState(next);
-    setPendingRecoveryCodes(null);
+    setPendingRecoveryCodes(codes);
     if (next) await storage.set(SESSION_KEY, JSON.stringify(next));
     else await storage.remove(SESSION_KEY);
   }, []);
 
+  /** Same login, newer profile: leaves the recovery codes on screen alone. */
+  const updateSession = useCallback(async (next: Session) => {
+    http.setSession(next);
+    setSessionState(next);
+    await storage.set(SESSION_KEY, JSON.stringify(next));
+  }, []);
+
   // When the API client refreshes (or loses) the session, mirror it into state + storage.
   useEffect(() => {
-    setSessionChangeHandler((next) => {
-      setApiSession(next);
+    onSessionChange((next, change) => {
       setSessionState(next);
-      if (next) void storage.set(SESSION_KEY, JSON.stringify(next));
-      else {
+      if (next) {
+        // "adopted" means another tab has just stored exactly this.
+        if (change !== 'adopted') void storage.set(SESSION_KEY, JSON.stringify(next));
+      } else {
         void storage.remove(SESSION_KEY);
         setPendingRecoveryCodes(null);
       }
     });
-    return () => setSessionChangeHandler(() => undefined);
+    return () => onSessionChange(() => undefined);
   }, []);
 
-  // Restore the stored session on boot.
+  // Restore the stored session on boot. The app opens at once with the cached data: being offline, or a
+  // server that is restarting, must never sign anybody out. Only a 401 does, through onSessionChange.
   useEffect(() => {
     let active = true;
     (async () => {
-      try {
-        const raw = await storage.get(SESSION_KEY);
-        if (!raw) return;
-        const stored = JSON.parse(raw) as Session;
-        if (!stored?.accessToken || !stored?.refreshToken || !stored?.user) return;
-        setApiSession(stored);
-        if (!active) return;
+      const stored = await readStoredSession();
+      if (!active) return;
+      if (stored && !http.getSession()) {
+        http.setSession(stored);
         setSessionState(stored);
-        // Validate the token (auto-refreshes if needed) and refresh the user profile.
-        try {
-          const { user } = await api<{ user: Me }>('/api/me');
-          if (!active) return;
-          // api() may have rotated the tokens during the /me call: keep the newest session.
-          const latest = getApiSession() ?? stored;
-          await persist({ ...latest, user });
-        } catch {
-          if (active) await persist(null);
-        }
+      }
+      setBooting(false);
+      if (!stored) return;
+      try {
+        const { user } = await http.request<{ user: Me }>('/api/me');
+        // The request may have rotated the tokens: keep the newest session.
+        const latest = http.getSession();
+        if (active && latest?.user.id === user.id) await updateSession({ ...latest, user });
       } catch {
-        await persist(null);
-      } finally {
-        if (active) setBooting(false);
+        // tried again by the next request
       }
     })();
     return () => {
       active = false;
     };
-  }, [persist]);
+  }, [updateSession]);
+
+  // Web: signing out in one tab signs out all of them.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== SESSION_KEY) return;
+      void readStoredSession().then((next) => {
+        http.setSession(next);
+        setSessionState(next);
+      });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const applySession = useCallback(
     async (next: Session) => {
@@ -104,21 +122,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const register = useCallback(
-    async (username: string, password: string, email: string | undefined, acceptTerms: boolean) => {
+    async (username: string, password: string, email: string | undefined, acceptTerms: boolean, displayName?: string) => {
+      // The language chosen on this screen becomes the account's.
+      const locale = await storage.get(LANG_KEY);
       const next = await api<RegisterPayload>('/api/auth/register', {
         method: 'POST',
         body: {
           username: username.trim(),
           password,
           acceptTerms,
+          ...(locale === 'it' || locale === 'en' ? { locale } : {}),
+          ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
           ...(email && email.trim() ? { email: email.trim() } : {}),
         },
         auth: false,
       });
       // Never persist recovery codes in the session storage: show them once.
       const { recoveryCodes, ...sessionPayload } = next;
-      await persist(sessionPayload);
-      setPendingRecoveryCodes(recoveryCodes ?? []);
+      await persist(sessionPayload, recoveryCodes ?? []);
       return recoveryCodes ?? [];
     },
     [persist],
@@ -169,6 +190,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           method: 'POST',
           body: { refreshToken: current.refreshToken },
           auth: false,
+          timeoutMs: 5000,
         });
       } catch {
         // logging out locally is enough
@@ -182,10 +204,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { user } = await api<{ user: Me }>('/api/me', { method: 'PATCH', body: patch });
       // Read the freshest session (tokens may have been refreshed while the PATCH was in flight).
       const current = getApiSession() ?? session;
-      if (current) await persist({ ...current, user });
+      if (current) await updateSession({ ...current, user });
       return user;
     },
-    [session, persist],
+    [session, updateSession],
   );
 
   const deleteAccount = useCallback(

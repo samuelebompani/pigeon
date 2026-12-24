@@ -8,3 +8,12 @@ node_modules
 *.log
 README.md
 apps/server/test
+.rolled-back
+.incoming
+backups
+.previous
+docs
+scripts
+apps/mobile/e2e
+.failed
+.deployed

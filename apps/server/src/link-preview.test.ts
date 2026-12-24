@@ -43,3 +43,19 @@ test('parseLinkPreview falls back to <title> and returns null for empty pages', 
   assert.equal(preview?.description, null);
   assert.equal(parseLinkPreview('<html><body>niente</body></html>', 'https://example.com'), null);
 });
+
+test('a hostile page cannot keep the server busy', () => {
+  const size = 300_000;
+  const fill = (piece: string) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size);
+  for (const piece of ['<meta name="og:title"', '<meta ', '<meta name="og:title" ', '<title>', '<title', '<meta name=\'', 'content="', '<meta content = "a" ', '&#x', '<meta property=   ']) {
+    const start = performance.now();
+    parseLinkPreview(fill(piece), 'https://example.com');
+    parseLinkPreview(`<meta ${fill(piece)}`, 'https://example.com');
+    const ms = performance.now() - start;
+    assert.ok(ms < 500, `${piece}: ${Math.round(ms)} ms`);
+  }
+});
+
+test('parseLinkPreview keeps apostrophes inside double quotes', () => {
+  assert.equal(parseLinkPreview('<meta property="og:title" content="L\'uovo di piccione">', 'https://example.com')?.title, "L'uovo di piccione");
+});

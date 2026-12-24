@@ -53,4 +53,4 @@ jobs:
               --exclude='./.env' --exclude='./apps/server/.env' --exclude='./apps/mobile/.env' \
               --exclude='*.log' \
               -czf - . | ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" \
-            "flock /tmp/pigeon-deploy.lock bash -c 'mkdir -p /opt/pigeon && tar -xzf - -C /opt/pigeon && bash /opt/pigeon/deploy/remote-deploy.sh'"
+            "mkdir -p /opt/pigeon && flock /tmp/pigeon-deploy.lock bash -c 'rm -rf /opt/pigeon/.incoming && mkdir /opt/pigeon/.incoming && tar -xzf - -C /opt/pigeon/.incoming && bash /opt/pigeon/.incoming/deploy/install.sh /opt/pigeon'"
