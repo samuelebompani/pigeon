@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 import { GROUP_MAX_MEMBERS, MESSAGE_EDIT_WINDOW_S, POLL_MAX_OPTIONS, POLL_OPTION_MAX, POLL_QUESTION_MAX } from '@pigeon/shared';
@@ -8,6 +9,7 @@ import {
   fetchMessageById,
   fetchMessagesAfter,
   fetchMessagesBefore,
+  fetchPostcards,
   getChatForUser,
   getChatRow,
   isBlockedBetween,
@@ -22,7 +24,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound, tooMany } from './
 import { emitMessageUpdated, emitPinned } from './events';
 import { intParam, jsonBody, loadChat, MAX_ID, parseBody, respond } from './http';
 import { releaseMedia } from './media-store';
-import { emitProgress } from './progress';
+import { awayUntil, emitProgress } from './progress';
 import { recordHit, withinLimit } from './ratelimit';
 import { forwardMessage, queueLinkPreview, sendMessage, validateContent } from './message-service';
 
@@ -155,7 +157,7 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
     const after = cursor(c.req.query('after'));
     const before = cursor(c.req.query('before'));
     if (after) return respond(c, await fetchMessagesAfter(chat.id, user.id, after));
-    if (before) return respond(c, await fetchMessagesBefore(chat.id, user.id, before, 50));
+    if (before) return respond(c, await fetchMessagesBefore(chat.id, user.id, before, c.req.query('limit') === '200' ? 200 : 50));
     return respond(c, await fetchLastMessages(chat.id, user.id, 50));
   });
 
@@ -183,9 +185,11 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
   api.get('/api/chats/:id/media', async (c) => {
     const { chat } = await loadChat(c);
     const kind = c.req.query('kind');
+    const before = cursor(c.req.query('before')) ?? Number.MAX_SAFE_INTEGER;
+    if (kind === 'postcard') return respond(c, await fetchPostcards(chat.id, c.get('user').id, before));
     if (kind !== undefined && !GALLERY_KINDS.includes(kind)) throw badRequest('validation.invalid', 'kind');
     const kinds = kind ? [kind] : ['image', 'video'];
-    return respond(c, await fetchMediaMessages(chat.id, c.get('user').id, kinds, cursor(c.req.query('before')) ?? Number.MAX_SAFE_INTEGER));
+    return respond(c, await fetchMediaMessages(chat.id, c.get('user').id, kinds, before));
   });
 
   // --- Sending --------------------------------------------------------------------
@@ -325,6 +329,34 @@ export function registerMessageRoutes(api: Hono<AppEnv>): void {
         'INSERT INTO poll_votes (message_id, user_id, option_index) SELECT $1, $2, unnest($3::smallint[])',
         [message.id, user.id, chosen],
       );
+    });
+    await emitMessageUpdated(chat, message.id);
+    return respond(c, { message: await fetchMessageById(message.id, user.id) });
+  });
+
+  // For people who cannot decide: the pigeon's beak lands on one of the most voted answers. Once, and it is not a vote.
+  api.post('/api/messages/:id/poll/peck', async (c) => {
+    const user = c.get('user');
+    limitPerMinute('react', user.id, REACTIONS_PER_MINUTE);
+    const { message, chat } = await loadMessage(c.req.param('id'), user.id, c.get('v2'));
+    await assertNotBlocked(chat);
+    assertNotRemoved(message);
+    await tx(async (client) => {
+      const { rows: [poll] } = await client.query<{ count: number; closed_at: Date | null; pigeon_pick: number | null }>(
+        'SELECT jsonb_array_length(options) AS count, closed_at, pigeon_pick FROM polls WHERE message_id = $1 FOR UPDATE',
+        [message.id],
+      );
+      if (!poll) throw badRequest('poll.not_found');
+      if (poll.pigeon_pick !== null) return; // somebody else was quicker: everybody sees the same answer
+      if (poll.closed_at) throw conflict('poll.closed');
+      const { rowCount } = await client.query("SELECT 1 FROM pigeons WHERE chat_id = $1 AND status = 'active'", [chat.id]);
+      if (!rowCount) throw conflict('pigeon.conflict_no_active');
+      if (await awayUntil(client, chat.id)) throw conflict('pigeon.away');
+      const { rows } = await client.query<{ option_index: number; n: number }>(
+        'SELECT option_index, COUNT(*)::int AS n FROM poll_votes WHERE message_id = $1 GROUP BY option_index', [message.id]);
+      const votes = Array.from({ length: poll.count }, (_, i) => rows.find((r) => r.option_index === i)?.n ?? 0);
+      const best = votes.flatMap((n, i) => (n === Math.max(...votes) ? [i] : []));
+      await client.query('UPDATE polls SET pigeon_pick = $2 WHERE message_id = $1', [message.id, best[randomInt(best.length)]]);
     });
     await emitMessageUpdated(chat, message.id);
     return respond(c, { message: await fetchMessageById(message.id, user.id) });

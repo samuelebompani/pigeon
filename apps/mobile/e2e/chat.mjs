@@ -1,7 +1,7 @@
 // Chat screens in real browsers, against a real server. From apps/mobile:
 //   EXPO_PUBLIC_API_URL=http://localhost:4111 npx expo export --platform web --output-dir <web>
 //   (server on 4111, database `chatui`, CORS_ORIGINS=http://localhost:4121)
-//   node e2e/chat.mjs <web> [folder for pictures] [messages|actions|group|gestures|offline|long|looks|back|paths|details ...]
+//   node e2e/chat.mjs <web> [folder for pictures] [messages|actions|group|gestures|offline|long|looks|back|paths|details|small|forward|broken ...]
 import path from 'node:path';
 import { adopt, api, check, createPair, launch, makeFiles, serveWeb, signIn, sql, summary, WEB } from './chat-helpers.mjs';
 
@@ -219,7 +219,7 @@ await part('actions', async (enter) => {
   await leo.page.keyboard.press('Escape');
 
   await leo.menuOn('per favore', id('row-mine'));
-  await leo.choose('Fissa in cima');
+  await leo.choose('Fissa in alto');
   check('pinned bar shows for both', await ada.has(id('pinned')));
   await leo.menuOn('Ci penso io');
   await leo.choose('Copia');
@@ -947,6 +947,171 @@ await part('details', async (enter) => {
   const pill = await leo.page.locator(id('chat-start')).boundingBox();
   check('a long group name stays inside its label', pill.x >= 8 && pill.x + pill.width <= 352, JSON.stringify(pill));
   await leo.shot('group-long-name-360');
+});
+
+await part('small', async (enter) => {
+  const pair = await createPair();
+  await adopt(pair);
+  const { ada, leo, chatId } = pair;
+  const post = (who, body) => api(who.token, 'POST', `/api/chats/${chatId}/messages`, body).then((r) => r.message.id);
+  const said = await post(leo, { content: 'Pizza stasera?' });
+  await api(leo.token, 'POST', `/api/messages/${said}/reactions`, { emoji: '🔥' });
+  const poll = await post(leo, { poll: { question: 'Dove?', options: ['Piazza', 'Tetto', 'Parco'] } });
+  const me = await enter(ada, chatId);
+  const { page } = me;
+  await me.chat();
+
+  await me.menuOn('Pizza stasera?');
+  await me.choose('Reazioni');
+  await page.waitForTimeout(700); // the menu makes room for the list
+  check('the menu says who reacted', await page.getByText('Reazioni', { exact: true }).count() === 1 && await page.getByText('Qualcuno', { exact: true }).count() === 0);
+  await me.shot('small-reactors');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  const chip = await page.locator(id('reaction')).first().boundingBox();
+  await page.mouse.move(chip.x + 8, chip.y + 8); await page.mouse.down(); await page.waitForTimeout(700); await page.mouse.up();
+  check('so does a long press, without reacting', await page.getByText('Reazioni', { exact: true }).waitFor().then(() => true, () => false));
+  await page.waitForTimeout(400);
+  check('nobody reacted by accident', sql(`SELECT COUNT(*) FROM message_reactions WHERE message_id = ${said}`) === '1');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+
+  await page.click(id('poll-peck'));
+  check('the pigeon pecks an answer', await me.has(id('poll-pecked')));
+  check('and does it once', await page.locator(id('poll-peck')).count() === 0);
+  check('it is not a vote', sql(`SELECT COUNT(*) FROM poll_votes WHERE message_id = ${poll}`) === '0' && await me.sees('Ancora nessun voto'));
+  await me.shot('small-poll');
+
+  await me.go(`/nest/${chatId}`);
+  await page.getByText('Le vostre cartoline').click();
+  check('an album without postcards says so', await me.sees('Ancora nessuna cartolina'));
+  await me.shot('small-album-empty');
+  const cards = [await post(leo, { content: 'Dal mare, con sabbia ovunque.', postcard: { design: 'sea', flightSeconds: 600 } })];
+  sql(`UPDATE postcards SET landed_at = NOW(), souvenir = 'shell' WHERE message_id = ${cards[0]}`);
+  cards.push(await post(ada, { content: 'Dai monti!', postcard: { design: 'mountains', flightSeconds: 600 } }));
+  sql(`UPDATE postcards SET landed_at = NOW() WHERE message_id = ${cards[1]}`);
+  await me.go(`/chat/${chatId}/postcards`);
+  check('landed postcards are in the album', await me.has(id('album-card')) && await page.locator(id('album-card')).count() === 2);
+  check('a card not turned yet keeps its secret', await me.sees('Da girare nella chat') && await page.getByText('Dal mare').count() === 0);
+  await me.shot('small-album');
+  await page.locator(id('album-card')).last().click();
+  await page.waitForSelector(id('postcard-open'));
+  check('a tap goes to the card in the chat', new URL(page.url()).pathname === `/chat/${chatId}`);
+  await page.click(id('postcard-open'));
+  await me.sees('Dal mare');
+  await me.go(`/chat/${chatId}/postcards`);
+  check('once turned, the album shows the words', await me.sees('Dal mare'));
+
+  await me.go('/home');
+  const row = page.locator(id(`chat-${chatId}`));
+  await row.click({ button: 'right' });
+  await me.choose('Segna come da leggere');
+  check('a dot marks the chat to come back to', await me.has(id('marked-unread')));
+  await me.shot('small-unread');
+  await page.reload();
+  check('and stays', await me.has(id('marked-unread')));
+  await page.getByRole('tab', { name: /Da leggere/ }).click();
+  check('it is among the ones to read', await row.count() === 1);
+  await row.click();
+  await page.waitForSelector(INPUT);
+  await page.waitForTimeout(500);
+  check('opening it clears the dot, on the server too', sql(`SELECT marked_unread FROM chat_members WHERE chat_id = ${chatId} AND user_id = ${ada.session.user.id}`) === 'f');
+
+  // More unread messages than one page: the first of them is one tap away.
+  const first = sql(`INSERT INTO messages (chat_id, user_id, content) SELECT ${chatId}, ${leo.session.user.id}, 'Riga *' || n || '*' FROM generate_series(1, 230) n RETURNING id`).split('\n')[0];
+  sql(`UPDATE chat_reads SET last_read_message_id = ${Number(first) - 1} WHERE chat_id = ${chatId} AND user_id = ${ada.session.user.id}`);
+  await me.go('/home');
+  check('previews have no formatting marks', await me.sees('Riga 230') && await page.getByText('Riga *230*').count() === 0);
+  // This device already had the chat and fills the gap by itself; a new one starts from the newest page.
+  const fresh = await enter(ada, chatId);
+  await fresh.chat();
+  await fresh.page.click(id('to-first-unread'));
+  const line = fresh.page.locator(id('unread-line'));
+  await line.waitFor();
+  await fresh.page.waitForTimeout(900);
+  const box = await line.boundingBox();
+  check('the button goes to the first unread', box !== null && box.y > 60 && box.y < 760 && (await fresh.page.locator('[data-row]', { has: line }).textContent()).includes('Riga 1'), JSON.stringify(box));
+  check('and is gone', await fresh.page.locator(id('to-first-unread')).count() === 0);
+  await fresh.shot('small-first-unread');
+  await post(leo, { content: 'Torno subito', postcard: { design: 'sea', flightSeconds: 600 } });
+  await me.go('/home');
+  check('the list shows the pigeon on its way', await page.getByLabel(/in volo con una cartolina/).waitFor().then(() => true, () => false));
+  await me.shot('small-away');
+  check('the page says its language', await page.evaluate(() => document.documentElement.lang) === 'it');
+});
+
+// --- The answer to a forward gets lost: trying again must not send a second copy ----------------------------------
+await part('forward', async (enter) => {
+  const pair = await createPair();
+  const { chatId, ada, leo } = pair;
+  await api(leo.token, 'POST', `/api/chats/${chatId}/messages`, { content: 'Da inoltrare' });
+  const { chatId: groupId } = await api(ada.token, 'POST', '/api/chats/group', { title: 'Gita', usernames: [leo.username] });
+  const me = await enter(ada, chatId);
+  await me.chat();
+  let lost = 0;
+  await me.page.route('**/forward', async (route) => {
+    if (lost++ > 0) return route.continue();
+    await route.fetch();
+    return route.abort();
+  });
+  await me.menuOn('Da inoltrare');
+  await me.page.getByRole('menuitem', { name: 'Inoltra', exact: true }).click();
+  await me.page.getByText('Gita').last().click();
+  const go = me.page.getByRole('button', { name: /^Inoltra/ }).last();
+  await go.click();
+  await me.page.waitForTimeout(1200);
+  await go.click();
+  await me.page.waitForTimeout(1200);
+  check('the forward was tried twice', lost === 2, String(lost));
+  check('but arrived once', sql(`SELECT count(*) FROM messages WHERE chat_id = ${groupId} AND content = 'Da inoltrare'`) === '1');
+});
+
+// --- Saved data that breaks the app: "restart" must lead out of it, even offline -----------------------------------
+await part('broken', async (enter) => {
+  const pair = await createPair();
+  const { chatId, ada } = pair;
+  await api(pair.leo.token, 'POST', `/api/chats/${chatId}/messages`, { content: 'Ciao' });
+  const me = await enter(ada);
+  const { page } = me;
+  await me.go('/home');
+  await page.locator(id(`chat-${chatId}`)).click();
+  await page.waitForSelector(INPUT);
+  await page.fill(INPUT, 'a metà');
+  await page.waitForTimeout(1500);
+  await page.route('**/api/home', (route) => route.abort()); // no help from the server
+  await page.goto(`${WEB}/legal`);
+  await page.waitForTimeout(800);
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('pigeon-cache', 1);
+    open.onerror = reject;
+    open.onsuccess = () => {
+      const tx = open.result.transaction('kv', 'readwrite');
+      const saved = tx.objectStore('kv').get('home');
+      saved.onsuccess = () => {
+        const home = saved.result;
+        const spoil = (value) => (typeof value === 'string' ? { broken: value } : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, spoil(v)])) : value);
+        home.conversations = home.conversations.map(spoil);
+        tx.objectStore('kv').put(home, 'home');
+      };
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+      tx.onabort = reject;
+    };
+  }));
+  await page.goto(`${WEB}/home`);
+  const crashed = page.getByText('Il piccione è inciampato');
+  check('damaged data show the crash screen', await crashed.waitFor().then(() => true, () => false));
+  await page.getByText('Riparti').click();
+  await page.waitForTimeout(1500);
+  check('one restart is not enough', await crashed.isVisible());
+  await page.getByText('Riparti').click();
+  await page.waitForTimeout(2500);
+  check('the second one throws the copy away and starts', !(await crashed.isVisible()));
+  me.errors.length = 0; // provoked above
+  await page.unroute('**/api/home');
+  await page.reload();
+  await page.locator(id(`chat-${chatId}`)).click();
+  check('chats come back from the server', await me.sees('Ciao'));
+  check('the draft is still there', await page.inputValue(INPUT) === 'a metà');
 });
 
 await browser.close();

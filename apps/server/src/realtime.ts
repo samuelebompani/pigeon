@@ -50,7 +50,7 @@ export function addConnection(
   ws.on('close', () => dropConnection(conn));
   ws.on('error', () => dropConnection(conn));
   ws.on('message', (raw) => handleClientMessage(conn, raw.toString()));
-  send(conn, { type: 'hello', userId });
+  send(conn, { type: 'hello', userId, now: Date.now() });
   if (!existing) onPresence(userId, true);
   return conn;
 }
@@ -62,8 +62,12 @@ function dropConnection(conn: Conn): void {
   onPresence(conn.userId, false);
 }
 
+const MAX_WAITING_BYTES = 1024 * 1024;
+
 function sendRaw(conn: Conn, data: string): void {
   if (conn.ws.readyState !== 1) return;
+  // It does not read, and what waits for it would fill the memory. The app reconnects and asks for what it missed.
+  if (conn.ws.bufferedAmount > MAX_WAITING_BYTES) return conn.ws.terminate();
   try {
     conn.ws.send(data);
   } catch {

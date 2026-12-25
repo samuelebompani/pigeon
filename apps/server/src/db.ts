@@ -7,6 +7,7 @@ import { MIGRATION_004 } from './migrations/004_kept_looks';
 import { MIGRATION_005 } from './migrations/005_thumb_bytes';
 import { MIGRATION_006 } from './migrations/006_revoked_sessions';
 import { MIGRATION_007 } from './migrations/007_server_samples';
+import { MIGRATION_008 } from './migrations/008_small_things';
 
 // Applied once, in order. Never edit a migration that has been deployed: add a new one.
 const MIGRATIONS: Array<{ id: number; sql: string }> = [
@@ -16,6 +17,7 @@ const MIGRATIONS: Array<{ id: number; sql: string }> = [
   { id: 5, sql: MIGRATION_005 },
   { id: 6, sql: MIGRATION_006 },
   { id: 7, sql: MIGRATION_007 },
+  { id: 8, sql: MIGRATION_008 },
 ];
 
 // Return timestamps as JS Date objects (and BIGINT ids as numbers, safe here).
@@ -46,7 +48,20 @@ export async function one<T extends pg.QueryResultRow = pg.QueryResultRow>(
   return rows[0] ?? null;
 }
 
+const TX_ATTEMPTS = 5;
+
+/** Runs `fn` again when Postgres picks it to break a deadlock, so it must have no effects outside of the database. */
 export async function tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await runTx(fn);
+    } catch (err) {
+      if ((err as { code?: string }).code !== '40P01' || attempt === TX_ATTEMPTS) throw err;
+    }
+  }
+}
+
+async function runTx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

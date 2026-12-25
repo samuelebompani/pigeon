@@ -51,8 +51,10 @@ import { buildExport } from './export';
 import { cleanLine, clientIp, jsonBody, MAX_ID, parseBody, respond } from './http';
 import { sendRecoveryCodeEmail } from './mail';
 import { assertOwnAvatar, releaseMedia } from './media-store';
-import { accountKey, clearLoginFailures, loginBlocked, recordHit, recordLoginFailure, takeLogin, withinLimit } from './ratelimit';
+import { accountKey, clearLoginFailures, loginBlocked, recordHit, recordLoginFailure, takeLogin, typedKey, withinLimit } from './ratelimit';
 import { disconnectOtherSessions, disconnectSession, disconnectUser, isOnline } from './realtime';
+
+let exporting: Promise<unknown> = Promise.resolve();
 
 function validateUsername(username: string): void {
   if (!USERNAME_PATTERN.test(username)) throw badRequest('auth.username_invalid');
@@ -76,7 +78,7 @@ const userAgentOf = (c: { req: { header: (name: string) => string | undefined } 
   (c.req.header('user-agent') ?? '').slice(0, 255);
 
 async function authPayload(c: Context<AppEnv>, user: UserRow) {
-  const refresh = await issueRefreshToken(user.id, userAgentOf(c));
+  const refresh = await issueRefreshToken(user.id, userAgentOf(c), user.session_epoch);
   return {
     user: userToMe(user, c.get('v2')),
     accessToken: signAccessToken(user.id, user.session_epoch, refresh.sessionId),
@@ -172,7 +174,8 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     if (passwordNeedsRehash(user.password_hash)) {
       // Migrazione trasparente: hash scrypt o Argon2 con parametri vecchi.
       const upgraded = await hashPassword(body.password);
-      await exec('UPDATE users SET password_hash = $1 WHERE id = $2', [upgraded, user.id]);
+      // Unless the password has changed in the meantime.
+      await exec('UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3', [upgraded, user.id, user.password_hash]);
     }
     clearLoginFailures(account, ip);
     return c.json(await authPayload(c, user));
@@ -230,13 +233,15 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const identifier = body.identifier;
     if (identifier === '') throw badRequest('auth.missing_credentials');
     const user = await findUserByIdentifier(identifier);
-    const userKey = accountKey(user, identifier);
-    if (!withinLimit(`recover-mail-ip:${ip}`, 15, 900_000) || !withinLimit(`recover-mail-user:${userKey}`, 4, 900_000)) {
-      throw tooMany('auth.too_many_attempts');
-    }
+    const typed = `recover-mail-typed:${typedKey(identifier)}`;
+    if (!withinLimit(`recover-mail-ip:${ip}`, 15, 900_000) || !withinLimit(typed, 4, 900_000)) throw tooMany('auth.too_many_attempts');
     recordHit(`recover-mail-ip:${ip}`);
-    recordHit(`recover-mail-user:${userKey}`);
-    if (user?.email) {
+    recordHit(typed);
+    // The account's own limit stays silent: saying it would tell that this address belongs to that username.
+    const account = `recover-mail-user:${accountKey(user, identifier)}`;
+    const allowed = withinLimit(account, 4, 900_000);
+    if (allowed) recordHit(account);
+    if (user?.email && allowed) {
       const email = user.email;
       // Issue + send off the response path so unknown identifiers and accounts
       // without email take the same time and cannot be distinguished.
@@ -264,13 +269,18 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       throw badRequest('auth.missing_credentials');
     }
     validatePassword(body.newPassword);
-    const userKey = accountKey(await findUserByIdentifier(identifier), identifier);
-    if (!withinLimit(`recover-email-ip:${ip}`, 20, 900_000) || !withinLimit(`recover-email-user:${userKey}`, 8, 900_000)) {
-      throw tooMany('auth.too_many_attempts');
-    }
+    const typed = `recover-email-typed:${typedKey(identifier)}`;
+    if (!withinLimit(`recover-email-ip:${ip}`, 20, 900_000) || !withinLimit(typed, 8, 900_000)) throw tooMany('auth.too_many_attempts');
     recordHit(`recover-email-ip:${ip}`);
-    recordHit(`recover-email-user:${userKey}`);
+    recordHit(typed);
+    // Silent, as above. Six digits do not last against somebody who guesses all year, so there is a limit per day too.
+    const account = `recover-email-user:${accountKey(await findUserByIdentifier(identifier), identifier)}`;
+    const today = withinLimit(account, 200, 86400_000);
+    if (!today) console.warn('[auth] too many recovery codes tried today for', account);
+    const allowed = today && withinLimit(`${account}:now`, 8, 900_000);
+    if (allowed) for (const key of [account, `${account}:now`]) recordHit(key);
     const passwordHash = await hashPassword(body.newPassword);
+    if (!allowed) throw unauthorized('auth.invalid_email_code');
     const updated = await recoverAccountWithEmailCode(identifier, body.code, passwordHash);
     if (!updated) throw unauthorized('auth.invalid_email_code');
     clearLoginFailures(accountKey(updated, updated.username));
@@ -286,8 +296,18 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
     const user = c.get('user');
     const body = parseBody(patchMeSchema, await jsonBody(c));
 
+    // Everything is checked before anything is saved: a refused change must not leave half of it behind.
+    if (body.username !== undefined && body.username !== user.username) validateUsername(body.username);
+    if (body.avatarEmoji !== undefined && !isValidAvatar(body.avatarEmoji)) throw badRequest('auth.avatar_invalid');
+    if (body.avatarColor !== undefined && !(AVATAR_COLORS as readonly string[]).includes(body.avatarColor)) throw badRequest('auth.avatar_invalid');
+    if (body.locale !== undefined && !(LOCALES as readonly string[]).includes(body.locale)) throw badRequest('validation.invalid');
+    const displayName = cleanDisplayName(body.displayName);
+    const bio = cleanLine(body.bio ?? '');
+    if (bio.length > BIO_MAX) throw badRequest('validation.invalid', 'bio');
+    const newAvatar = body.avatarMediaId !== undefined && body.avatarMediaId !== user.avatar_media_id;
+    if (newAvatar && body.avatarMediaId) await assertOwnAvatar(body.avatarMediaId, user.id);
+
     if (body.username !== undefined && body.username !== user.username) {
-      validateUsername(body.username);
       try {
         await exec('UPDATE users SET username = $1 WHERE id = $2', [body.username, user.id]);
       } catch (err) {
@@ -296,11 +316,9 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       }
     }
     if (body.avatarEmoji !== undefined) {
-      if (!isValidAvatar(body.avatarEmoji)) throw badRequest('auth.avatar_invalid');
       await exec('UPDATE users SET avatar_emoji = $1 WHERE id = $2', [normalizeAvatarId(body.avatarEmoji), user.id]);
     }
     if (body.avatarColor !== undefined) {
-      if (!(AVATAR_COLORS as readonly string[]).includes(body.avatarColor)) throw badRequest('auth.avatar_invalid');
       await exec('UPDATE users SET avatar_color = $1 WHERE id = $2', [body.avatarColor, user.id]);
     }
     if (body.notifyMessages !== undefined) {
@@ -325,25 +343,20 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
       if (body.showLastSeen !== user.show_last_seen) await emitPresence(user.id, body.showLastSeen && isOnline(user.id), true);
     }
     if (body.locale !== undefined) {
-      if (!(LOCALES as readonly string[]).includes(body.locale)) throw badRequest('validation.invalid');
       await exec('UPDATE users SET locale = $1 WHERE id = $2', [body.locale, user.id]);
     }
     if (body.displayName !== undefined) {
-      await exec('UPDATE users SET display_name = $1 WHERE id = $2', [cleanDisplayName(body.displayName), user.id]);
+      await exec('UPDATE users SET display_name = $1 WHERE id = $2', [displayName, user.id]);
     }
-    if (body.bio !== undefined) {
-      const bio = cleanLine(body.bio);
-      if (bio.length > BIO_MAX) throw badRequest('validation.invalid', 'bio');
-      await exec('UPDATE users SET bio = $1 WHERE id = $2', [bio, user.id]);
-    }
+    if (body.bio !== undefined) await exec('UPDATE users SET bio = $1 WHERE id = $2', [bio, user.id]);
     if (body.theme !== undefined) await exec('UPDATE users SET theme = $1 WHERE id = $2', [body.theme, user.id]);
-    if (body.avatarMediaId !== undefined && body.avatarMediaId !== user.avatar_media_id) {
-      if (body.avatarMediaId !== null) await assertOwnAvatar(body.avatarMediaId, user.id);
+    if (newAvatar) {
       await exec('UPDATE users SET avatar_media_id = $1 WHERE id = $2', [body.avatarMediaId, user.id]);
       await releaseMedia([user.avatar_media_id]);
     }
     const fresh = await findUserById(user.id);
-    return c.json({ user: userToMe(fresh as UserRow, c.get('v2')) });
+    if (!fresh) throw unauthorized('auth.session_expired'); // deleted from another device meanwhile
+    return c.json({ user: userToMe(fresh, c.get('v2')) });
   });
 
   api.post('/api/me/password', async (c) => {
@@ -449,8 +462,13 @@ export function registerAuthRoutes(api: Hono<AppEnv>): void {
   // GDPR art. 15/20: everything tied to the account, as downloadable JSON.
   api.get('/api/me/export', async (c) => {
     const user = c.get('user');
+    if (!withinLimit(`export:${user.id}`, 5, 3600_000)) throw tooMany('common.rate_limited');
+    recordHit(`export:${user.id}`);
     c.header('content-disposition', `attachment; filename="pigeon-export-${user.username}.json"`);
-    return c.json(await buildExport(user));
+    // The whole account is in memory for a moment: one at a time, or a few big ones would end the process.
+    const mine = exporting.then(async () => JSON.stringify(await buildExport(user)));
+    exporting = mine.catch(() => undefined);
+    return c.body(await mine, 200, { 'content-type': 'application/json' });
   });
 
   api.get('/api/me/recovery-codes', async (c) => {

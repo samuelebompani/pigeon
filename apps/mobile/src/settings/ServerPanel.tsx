@@ -148,7 +148,7 @@ function DayBars({ history, pick, unit = '', floor, title }: {
       <View style={styles.bars}>
         {values.map((value, i) => (
           <Pressable
-            key={i} focusable={false} style={styles.slot}
+            key={i} tabIndex={-1} style={styles.slot}
             onPress={() => setAt(at === i ? null : i)} onHoverIn={() => setAt(i)} onHoverOut={() => setAt(null)}
           >
             {/* Nothing where the server was off, a thin line where the number was zero. */}

@@ -52,6 +52,7 @@ test('the pigeon looks for crumbs, sleeps at night, and has a character', () => 
   assert.equal(pigeonMood({ ...pigeon, status: 'pending' }, 12)?.mood, 'pending');
   assert.equal(pigeonMood({ ...pigeon, hunger: 90 }, 2)?.pose, 'peck');
   assert.equal(pigeonMood(pigeon, 2)?.pose, 'sleep');
+  assert.equal(pigeonMood(pigeon, 2, true)?.mood, 'away');
   assert.equal(pigeonMood({ ...pigeon, hunger: 5 }, 12)?.mood, 'happy');
   assert.equal(pigeonMood(pigeon, 12)?.pose, 'dance');
 });

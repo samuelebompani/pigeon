@@ -1,6 +1,6 @@
 // Client-side shapes built from the server contract, plus the small pure functions around them.
 import type {
-  ChatStateV2, ConversationV2, HomePayloadV2, MediaKind, MessageV2, Poll, PostcardDesign, ReplyPreviewV2, UserV2,
+  ChatStateV2, ConversationV2, HomePayloadV2, MediaKind, MessageV2, Poll, PostcardDesign, Reaction, ReplyPreviewV2, UserV2,
 } from '@pigeon/shared';
 
 type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -52,6 +52,8 @@ export type OutboxEntry = {
   state: 'sending' | 'failed'; errorCode: string | null; attempts: number;
   /** Answers like "busy" from a server that could be reached. Being offline does not count. */
   busy?: number;
+  /** When the first of them came. */
+  busySince?: number;
   /** The file has already been sent a second time. */
   reuploaded?: boolean;
   unsaved?: boolean;
@@ -138,7 +140,16 @@ export function isMuted(settings: { mutedUntil: string | null }, now: number = D
   return settings.mutedUntil !== null && Date.parse(settings.mutedUntil) > now;
 }
 
-export function isExpired(message: { expiresAt: string | null }, now: number = Date.now()): boolean {
+let clockOffset = 0;
+/** A phone with the wrong time would hide disappearing messages too early, or keep them. Small differences do not matter. */
+export function setServerTime(now: unknown): void {
+  if (typeof now !== 'number') return;
+  const offset = now - Date.now();
+  clockOffset = Math.abs(offset) > 30_000 ? offset : 0;
+}
+export const serverNow = (): number => Date.now() + clockOffset;
+
+export function isExpired(message: { expiresAt: string | null }, now: number = serverNow()): boolean {
   return message.expiresAt !== null && Date.parse(message.expiresAt) <= now;
 }
 
@@ -153,3 +164,16 @@ export function totalUnread(list: ConversationV2[], now: number = Date.now()): n
 }
 
 export const EMPTY_HOME: HomePayloadV2 = { conversations: [], incoming: [], outgoing: [], totalUnread: 0 };
+
+/** One reaction each: a new one replaces the old one, the same one takes it back. */
+export function toggleReaction(reactions: Reaction[], emoji: string, myId: number): Reaction[] {
+  const mine = reactions.find((r) => r.mine)?.emoji;
+  const next = reactions
+    .map((r) => (r.mine ? { ...r, mine: false, count: r.count - 1, userIds: r.userIds?.filter((id) => id !== myId) } : r))
+    .filter((r) => r.count > 0);
+  if (mine === emoji) return next;
+  const same = next.findIndex((r) => r.emoji === emoji);
+  if (same < 0) return [...next, { emoji, count: 1, mine: true, userIds: [myId] }];
+  next[same] = { ...next[same], count: next[same].count + 1, mine: true, userIds: next[same].userIds && [...next[same].userIds, myId] };
+  return next;
+}

@@ -38,8 +38,8 @@ export const noFiles: AttachmentFiles = {
 
 export const tick = (ms = 5) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function until(check: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+export async function until(check: () => boolean, what = 'something', tries = 400): Promise<void> {
+  for (let i = 0; i < tries; i++) {
     if (check()) return;
     await tick(5);
   }

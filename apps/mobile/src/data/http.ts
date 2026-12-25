@@ -166,6 +166,10 @@ export function createApi(deps: ApiDeps) {
       if (outcome === 'expired') return first;
       sameOwner();
     }
+    const second = await call(session?.accessToken ?? null);
+    // The token another tab had stored may be old too: then this refresh is a real one.
+    if (second.status !== 401 || !TOKEN_CODES.has(errorOf(second.data)?.code ?? '') || !session || (await refresh()) !== 'ok') return second;
+    sameOwner();
     return call(session?.accessToken ?? null);
   }
 

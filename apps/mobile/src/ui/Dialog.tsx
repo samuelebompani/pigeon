@@ -82,6 +82,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
             <Animated.View
               accessibilityRole="alert"
               accessibilityViewIsModal
+              accessibilityLabel={shown.options.title}
               style={[
                 styles.card, shadow.lg,
                 {
@@ -96,6 +97,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
               {shown.kind === 'prompt' ? (
                 <Field
                   label={shown.options.label}
+                  accessibilityLabel={shown.options.label ?? shown.options.title}
                   placeholder={shown.options.placeholder}
                   value={text}
                   onChangeText={setText}

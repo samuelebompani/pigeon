@@ -7,7 +7,7 @@ import type {
 } from '@pigeon/shared';
 import { API_URL, APP_URL } from '../config';
 import { http, store, sync } from './client';
-import type { Draft, LocalFile, OutgoingMessage } from './model';
+import { toggleReaction, type Draft, type LocalFile, type OutgoingMessage } from './model';
 
 const get = <T,>(path: string, signal?: AbortSignal) => http.request<T>(path, { signal });
 const post = <T,>(path: string, body: unknown = {}) => http.request<T>(path, { method: 'POST', body });
@@ -17,6 +17,9 @@ const query = (params: Record<string, string | number | undefined>) => {
   const parts = Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
   return parts.length ? `?${parts.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&')}` : '';
 };
+
+/** The server takes 100 characters: the start of a pasted text finds it as well. Never half an emoji. */
+const searchText = (q: string) => q.trim().slice(0, 100).replace(/[\ud800-\udbff]$/, '');
 
 /** Shows `change` immediately; the server's answer, or the old version, replaces it. */
 async function optimistic(message: MessageV2, change: Partial<MessageV2>, call: () => Promise<{ message: MessageV2 | null }>) {
@@ -47,15 +50,7 @@ export const messages = {
     optimistic(message, { content: '', sticker: null, media: null, voice: null, poll: null, reactions: [], deletedAt: new Date().toISOString() },
       () => del(`/api/messages/${message.id}`)),
   react: (message: MessageV2, emoji: string) => {
-    const mine = message.reactions.find((r) => r.mine)?.emoji;
-    // One reaction each: a new one replaces the old one, the same one takes it back.
-    const next = message.reactions
-      .map((r) => (r.mine ? { ...r, mine: false, count: r.count - 1 } : r)).filter((r) => r.count > 0);
-    if (mine !== emoji) {
-      const same = next.findIndex((r) => r.emoji === emoji);
-      if (same >= 0) next[same] = { ...next[same], count: next[same].count + 1, mine: true };
-      else next.push({ emoji, count: 1, mine: true });
-    }
+    const next = toggleReaction(message.reactions, emoji, store.me?.id ?? 0);
     return optimistic(message, { reactions: next }, () => post(`/api/messages/${message.id}/reactions`, { emoji }));
   },
   bookmark: (message: MessageV2) =>
@@ -64,11 +59,18 @@ export const messages = {
     const { message: next } = await post<{ message?: MessageV2 }>(`/api/messages/${message.id}/vote`, { options });
     if (next) store.replace(message.chatId, next);
   },
+  /** The pigeon picks one of the most voted answers, once per poll. */
+  peckPoll: async (message: MessageV2) => {
+    const { message: next } = await post<{ message?: MessageV2 }>(`/api/messages/${message.id}/poll/peck`);
+    if (next) store.replace(message.chatId, next);
+  },
   closePoll: async (message: MessageV2) => {
     const { message: next } = await post<{ message?: MessageV2 }>(`/api/messages/${message.id}/poll/close`);
     if (next) store.replace(message.chatId, next);
   },
-  forward: (message: MessageV2, toChatId: number) => post<{ message: MessageV2 }>(`/api/messages/${message.id}/forward`, { toChatId }),
+  /** Use the same `clientId` when trying again: the answer may be all that got lost. */
+  forward: (message: MessageV2, toChatId: number, clientId: string) =>
+    post<{ message: MessageV2 }>(`/api/messages/${message.id}/forward`, { toChatId, clientId }),
   bookmarks: () => get<{ items: Array<MessageHitV2 | BookmarkItem> }>('/api/me/bookmarks'),
 };
 
@@ -128,6 +130,7 @@ export const chats = {
 
   mute: (chatId: number, until: Date | null) => changeSettings(chatId, { mutedUntil: until?.toISOString() ?? null }),
   archive: (chatId: number, archived: boolean) => changeSettings(chatId, { archived }),
+  markUnread: (chatId: number) => changeSettings(chatId, { markedUnread: true }),
   pinToTop: (chatId: number, pinned: boolean) => changeSettings(chatId, { pinned }),
   setDisappearing: async (chatId: number, seconds: number) => {
     await post(`/api/chats/${chatId}/disappearing`, { seconds });
@@ -141,10 +144,10 @@ export const chats = {
   },
 
   search: (chatId: number, q: string, signal?: AbortSignal) =>
-    get<{ results: MessageV2[] }>(`/api/chats/${chatId}/search${query({ q })}`, signal),
+    get<{ results: MessageV2[] }>(`/api/chats/${chatId}/search${query({ q: searchText(q) })}`, signal),
   searchAll: (q: string, signal?: AbortSignal) =>
-    get<{ results: MessageHitV2[] }>(`/api/search/messages${query({ q })}`, signal),
-  gallery: (chatId: number, kind?: MediaKind, before?: number) =>
+    get<{ results: MessageHitV2[] }>(`/api/search/messages${query({ q: searchText(q) })}`, signal),
+  gallery: (chatId: number, kind?: MediaKind | 'postcard', before?: number) =>
     get<{ messages: MessageV2[]; hasMore: boolean }>(`/api/chats/${chatId}/media${query({ kind, before })}`),
 };
 

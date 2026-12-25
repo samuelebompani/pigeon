@@ -52,8 +52,14 @@ function failureCount(key: string, now: number): number {
  * The database and JavaScript do not agree on every capital letter (İ), so a typed name alone could be varied.
  */
 export function accountKey(user: { id: number } | null, typed: string): string {
-  return user ? `id:${user.id}` : `name:${typed.toLowerCase()}`;
+  return user ? `id:${user.id}` : typedKey(typed);
 }
+
+/**
+ * Cut, because limits stay in memory for a day and anybody can type a novel. No name or address is longer.
+ * Copied through a buffer: a slice alone would keep the whole novel alive behind it.
+ */
+export const typedKey = (typed: string): string => `name:${Buffer.from(typed.slice(0, 254).toLowerCase()).toString()}`;
 
 /** Counts a login that is about to check a password, good or bad. False when there were too many. */
 export function takeLogin(ip: string, account: string, now = Date.now()): boolean {

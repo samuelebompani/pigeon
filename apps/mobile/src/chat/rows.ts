@@ -135,3 +135,7 @@ export function waveform(seed: number, bars: number): number[] {
     return Math.max(0.14, Math.min(1, phrase * (0.35 + next() * 0.75)));
   });
 }
+
+/** False for messages kept from before the server said who reacted. */
+export const knowsReactors = (message: Pick<ChatMessage, 'reactions'>): boolean =>
+  message.reactions.length > 0 && message.reactions.every((r) => r.userIds !== undefined);

@@ -9,6 +9,7 @@ import {
 } from '../data';
 import { formatListTime } from '../format';
 import { useI18n } from '../i18n';
+import { plainText } from '../chat/text';
 import { messagePreview } from '../message-preview';
 import { Badge, ChatAvatar, Press, Txt, useTheme } from '../ui';
 import { isMentioned, pigeonMood, previewIcon } from './logic';
@@ -37,7 +38,7 @@ export const ChatRow = React.memo(function ChatRow({ chat, myId, hour, selected,
   const title = chatTitle(chat);
   const muted = isMuted(chat.settings);
   const mentioned = chat.kind === 'group' && isMentioned(messages.length ? messages : last ? [last] : [], chat.unread, myId);
-  const mood = pigeonMood(chat.pigeon, hour);
+  const mood = pigeonMood(chat.pigeon, hour, Date.parse(chat.awayUntil ?? '') > Date.now());
   const time = last?.createdAt ?? chat.lastActivity;
   const mine = Boolean(last && last.userId === myId && last.authorKind === 'user');
   const who = !last || last.authorKind !== 'user' ? ''
@@ -45,11 +46,12 @@ export const ChatRow = React.memo(function ChatRow({ chat, myId, hour, selected,
       : chat.kind === 'group' && last.author ? `${displayName(last.author).split(' ')[0]}: ` : '';
   const typingText = typing.length === 0 ? null
     : chat.kind === 'direct' ? t('home.row.typing') : t('chat.typing', { username: displayName(typing[0]).split(' ')[0] });
-  const preview = last ? `${who}${messagePreview(last, t)}` : t('home.row.none');
+  const preview = last ? `${who}${plainText(messagePreview(last, t))}` : t('home.row.none');
   const icon = last ? previewIcon(last) : null;
-  const bold = chat.unread > 0;
+  const marked = chat.unread === 0 && Boolean(chat.settings.markedUnread);
+  const bold = chat.unread > 0 || marked;
   const label = [
-    title, typingText ?? preview, formatListTime(time, locale), bold ? t('common.unread', { count: chat.unread }) : '',
+    title, typingText ?? preview, formatListTime(time, locale), chat.unread > 0 ? t('common.unread', { count: chat.unread }) : marked ? t('home.row.marked') : '',
     mentioned ? t('home.row.mention') : '', muted ? t('home.row.muted') : '', chat.settings.pinned ? t('home.row.pinned') : '',
   ].filter(Boolean).join(', ');
   const web = {
@@ -97,6 +99,7 @@ export const ChatRow = React.memo(function ChatRow({ chat, myId, hour, selected,
             )}
             {mentioned ? <Badge label="@" tone="pink" accessibilityLabel={t('home.row.mention')} /> : null}
             <Badge count={chat.unread} tone={muted ? 'neutral' : 'primary'} />
+            {marked ? <View testID="marked-unread" style={[styles.dot, { backgroundColor: colors.primary }]} /> : null}
             {chat.settings.pinned && !bold ? <Ionicons name="pin" size={14} color={colors.faint} /> : null}
           </View>
         </View>
@@ -117,7 +120,7 @@ export const ChatRow = React.memo(function ChatRow({ chat, myId, hour, selected,
             {mood.mood !== 'calm' && mood.mood !== 'happy' ? (
               <View style={[styles.moodDot, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Ionicons
-                  name={mood.mood === 'hungry' ? 'nutrition' : mood.mood === 'sleepy' ? 'moon' : 'time'}
+                  name={mood.mood === 'hungry' ? 'nutrition' : mood.mood === 'sleepy' ? 'moon' : mood.mood === 'away' ? 'mail' : 'time'}
                   size={11} color={mood.mood === 'hungry' ? colors.wood : colors.violet}
                 />
               </View>
@@ -147,6 +150,7 @@ const styles = StyleSheet.create({
   text: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 22 },
   preview: { flex: 1, minWidth: 0, fontSize: 14.5 },
+  dot: { width: 12, height: 12, borderRadius: 6, marginRight: 5 },
   pigeonRoom: { width: 44 },
   pigeon: { position: 'absolute', right: 12, top: 0, bottom: 0, width: 50, alignItems: 'center', justifyContent: 'center' },
   perch: { width: 42, height: 42, borderRadius: 21, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },

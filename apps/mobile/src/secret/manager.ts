@@ -65,8 +65,6 @@ export class SecretChats {
   private readonly listeners = new Set<() => void>();
   private readonly queued = new Map<string, Promise<unknown>>();
   private readonly retries = new Map<number, { cancel: () => void; wait: number }>();
-  /** Letters written by this instance and not posted yet, to recognise a counter that was already spent. */
-  private readonly unposted = new Set<string>();
   private views: readonly SecretChatView[] = [];
   private problem: SecretError | null = null;
   /** Chats whose saved state could not be read, as opposed to not being there. */
@@ -285,7 +283,6 @@ export class SecretChats {
   private posted(change: Change): SecretMessage {
     const { chatId } = change.summary;
     const [message] = change.messages;
-    this.unposted.add(`${chatId}:${message.id}`);
     this.applyChange(change);
     void this.flush(chatId).catch(() => undefined);
     return message;
@@ -321,7 +318,8 @@ export class SecretChats {
         if (this.stopped) return;
         const letter = await this.sessions.nextLetter(chatId);
         if (!letter) break;
-        const fresh = this.unposted.delete(`${chatId}:${letter.id}`);
+        const fresh = letter.tried === false;
+        if (fresh) await this.sessions.markTried(chatId, letter.id);
         let result: 'sent' | 'failed' = 'sent';
         try {
           await this.call(() => this.api.send(chatId, { counter: letter.counter, nonce: letter.nonce, ciphertext: letter.ciphertext }));

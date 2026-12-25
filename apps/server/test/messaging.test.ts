@@ -238,7 +238,7 @@ test('settings are private; mute and archive leave the total unread alone', asyn
   const base = (await call(a, 'GET', '/home')).body.totalUnread;
   assert.ok(base > 0);
   const muted = await call(a, 'PATCH', `/chats/${chatId}/settings`, { mutedUntil: '2099-01-01T00:00:00.000Z', pinned: true });
-  assert.deepEqual(muted.body.settings, { mutedUntil: '2099-01-01T00:00:00.000Z', archived: false, pinned: true });
+  assert.deepEqual(muted.body.settings, { mutedUntil: '2099-01-01T00:00:00.000Z', archived: false, pinned: true, markedUnread: false });
   await sa.waitFor((e) => e.type === 'chat:settings');
   const home = (await call(a, 'GET', '/home')).body;
   assert.equal(home.totalUnread, 0);

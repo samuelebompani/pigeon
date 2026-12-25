@@ -4,7 +4,7 @@ import { boot, fails } from './harness';
 
 const app = await boot('monitor');
 const { call, db, person } = app;
-const { historyOf, p95, problemsOf, runServerSample } = await import('../src/monitor');
+const { historyOf, newAlerts, p95, problemsOf, runServerSample } = await import('../src/monitor');
 after(() => app.close());
 
 test('admins see the state of the machine, nobody else does', async () => {
@@ -52,4 +52,13 @@ test('problems: quiet when all is well, the worst first', () => {
   assert.deepEqual(problemsOf({ ...fine, memoryPercent: 88, diskFree: 1000 }), [{ code: 'disk', level: 'bad' }, { code: 'memory', level: 'warn' }]);
   assert.deepEqual(problemsOf({ ...fine, failedLoginsLastHour: 60, errorsLastHour: 50 }).map((p) => p.code), ['errors', 'logins']);
   assert.deepEqual([p95([]), p95([5]), p95(Array.from({ length: 100 }, (_, i) => i + 1))], [0, 5, 96]);
+});
+
+test('admins are told once about a problem that lasts, and again when it gets worse', () => {
+  const hour = 3600_000;
+  const [warn, bad] = [[{ code: 'disk', level: 'warn' as const }], [{ code: 'disk', level: 'bad' as const }]] as Array<Parameters<typeof newAlerts>[0]>;
+  const said = (problems: typeof warn, at: number) => newAlerts(problems, at).length;
+  assert.deepEqual([said(warn, 0), said(warn, 1), said(warn, 2), said(bad, 3), said(bad, 4)], [0, 1, 0, 1, 0]);
+  assert.deepEqual([said([], 5), said(bad, 6), said(bad, 7)], [0, 0, 0], 'comes and goes: still quiet');
+  assert.deepEqual([said(bad, 13 * hour), said(bad, 14 * hour)], [1, 0], 'a reminder half a day later');
 });

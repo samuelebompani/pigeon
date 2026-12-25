@@ -47,24 +47,35 @@ function reloadForMissingChunk(error: Error): void {
   }
 }
 
-/** Outside the component: every retry mounts a new crash screen. */
+/** When "restart" was last pressed. Outside the component, and on the web outside the page: a restart must not forget it. */
+const RETRIED_KEY = 'pigeon.crashRetry';
 let lastRetry = 0;
+function triedJustNow(): boolean {
+  let last = lastRetry;
+  lastRetry = Date.now();
+  if (Platform.OS === 'web') {
+    try {
+      last = Number(window.sessionStorage.getItem(RETRIED_KEY) ?? 0);
+      window.sessionStorage.setItem(RETRIED_KEY, String(lastRetry));
+    } catch {
+      // then only this page remembers
+    }
+  }
+  return lastRetry - last < 30_000;
+}
 
-function CrashScreen({ retry }: { retry: () => void }) {
+function CrashScreen({ retry, onStuck }: { retry: () => void; onStuck: () => Promise<void> }) {
   const { colors } = useTheme();
   const { t } = useI18n();
+  const reload = () => {
+    if (Platform.OS === 'web') window.location.reload();
+    else (getUpdates()?.reloadAsync() ?? Promise.reject(new Error('no updates module'))).catch(retry);
+  };
+  // First the gentle way. If this screen is back at once, what is saved on the device may be the reason.
   const restart = () => {
-    if (Platform.OS === 'web') {
-      window.location.reload();
-      return;
-    }
-    // First a plain re-render; if this screen is still here, a full restart of the JavaScript.
-    if (Date.now() - lastRetry > 30_000) {
-      lastRetry = Date.now();
-      retry();
-      return;
-    }
-    getUpdates()?.reloadAsync().catch(retry);
+    if (triedJustNow()) void Promise.race([onStuck(), new Promise((done) => setTimeout(done, 3000))]).catch(() => undefined).then(reload);
+    else if (Platform.OS === 'web') reload();
+    else retry();
   };
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 28, backgroundColor: colors.bg }}>
@@ -78,9 +89,9 @@ function CrashScreen({ retry }: { retry: () => void }) {
 }
 
 /** Around the whole app. Needs I18nProvider and ThemeProvider above it. */
-export function RootErrorBoundary({ children }: { children: React.ReactNode }) {
+export function RootErrorBoundary({ children, onStuck }: { children: React.ReactNode; onStuck: () => Promise<void> }) {
   return (
-    <ErrorBoundary onError={reloadForMissingChunk} fallback={(retry) => <CrashScreen retry={retry} />}>{children}</ErrorBoundary>
+    <ErrorBoundary onError={reloadForMissingChunk} fallback={(retry) => <CrashScreen retry={retry} onStuck={onStuck} />}>{children}</ErrorBoundary>
   );
 }
 

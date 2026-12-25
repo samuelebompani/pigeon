@@ -212,14 +212,17 @@ export function verifyAccessToken(token: string, now = Date.now()): AccessPayloa
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
-export async function issueRefreshToken(userId: number, userAgent: string): Promise<{ token: string; sessionId: number }> {
+/** Only for the password that was checked: a login still on its way while the password changes must not survive it. */
+export async function issueRefreshToken(userId: number, userAgent: string, epoch: number): Promise<{ token: string; sessionId: number }> {
   const token = crypto.randomBytes(48).toString('base64url');
   const expiresAt = new Date(Date.now() + config.refreshTokenTtlDays * 86400_000);
   const row = await one<{ id: number }>(
-    'INSERT INTO refresh_tokens (user_id, token_hash, user_agent, expires_at) VALUES ($1, $2, $3, $4) RETURNING id',
-    [userId, sha256(token), userAgent.slice(0, 255), expiresAt],
+    `WITH me AS (SELECT id FROM users WHERE id = $1 AND session_epoch = $5 FOR SHARE)
+     INSERT INTO refresh_tokens (user_id, token_hash, user_agent, expires_at) SELECT id, $2, $3, $4 FROM me RETURNING id`,
+    [userId, sha256(token), userAgent.slice(0, 255), expiresAt, epoch],
   );
-  return { token, sessionId: (row as { id: number }).id };
+  if (!row) throw unauthorized('auth.invalid_credentials');
+  return { token, sessionId: row.id };
 }
 
 /**
@@ -330,7 +333,7 @@ export async function changePassword(
   });
   if (kept) return { user, token, sessionId: sessionId as number };
   // An old token without a session, or one signed out in the meantime.
-  return { user, ...(await issueRefreshToken(userId, userAgent)) };
+  return { user, ...(await issueRefreshToken(userId, userAgent, user.session_epoch)) };
 }
 
 // --- Recovery codes ---------------------------------------------------------

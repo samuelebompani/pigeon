@@ -60,6 +60,8 @@ export type Reaction = {
   emoji: string;
   count: number;
   mine: boolean;
+  /** Who, in the order they reacted. Missing on older servers. */
+  userIds?: number[];
 };
 
 export type ReplyPreview = {
@@ -223,7 +225,7 @@ export type MessageSender = {
 
 // Events are delivered per-recipient already personalised (mine flags, bookmarks, etc.).
 export type ServerEvent =
-  | { type: 'hello'; userId: number }
+  | { type: 'hello'; userId: number; now?: number }
   | { type: 'message:new'; chatId: number; message: Message; sender?: MessageSender }
   | { type: 'message:updated'; chatId: number; message: Message }
   | { type: 'message:removed'; chatId: number; messageId: number }

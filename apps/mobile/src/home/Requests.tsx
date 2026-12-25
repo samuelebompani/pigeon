@@ -54,7 +54,7 @@ export function Requests({ incoming, outgoing, compact, onOpen }: Pick<HomeState
               onPress={() => void decline(request)}
             />
             <Button
-              title={t('home.accept')} size="sm" style={{ flex: 1 }} loading={busy === `yes${request.chatId}`} disabled={busy !== null}
+              title={t('home.accept')} variant="pink" size="sm" style={{ flex: 1 }} loading={busy === `yes${request.chatId}`} disabled={busy !== null}
               onPress={() => void run(`yes${request.chatId}`, () => chats.accept(request.chatId), t('chat.requestAccepted'))
                 .then((ok) => ok && onOpen(request.chatId))}
             />

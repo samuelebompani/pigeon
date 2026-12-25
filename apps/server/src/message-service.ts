@@ -48,7 +48,8 @@ export function validateContent(content: string): string {
 }
 
 /** Checks the anti-spam limits and counts the message at once, so parallel sends cannot slip through. */
-export function consumeMessageLimits(user: UserRow): void {
+/** `count: false` only asks, for what has to happen before the message. */
+export function consumeMessageLimits(user: UserRow, count = true): void {
   const isNewAccount = Date.now() - new Date(user.created_at).getTime() < NEW_ACCOUNT_AGE_S * 1000;
   const checks: Array<[string, number, number]> = [
     [`msg10s:${user.id}`, MESSAGE_MAX_PER_10S, 10_000],
@@ -56,7 +57,7 @@ export function consumeMessageLimits(user: UserRow): void {
     [`msgday:${user.id}`, MESSAGE_MAX_PER_DAY, 86400_000],
   ];
   if (checks.some(([key, limit, windowMs]) => !withinLimit(key, limit, windowMs))) throw tooMany('chat.rate_limited');
-  for (const [key] of checks) recordHit(key);
+  if (count) for (const [key] of checks) recordHit(key);
 }
 
 type NewMessage = {

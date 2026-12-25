@@ -143,7 +143,7 @@ self.addEventListener('push', (event) => {
       tag: payload.tag || (chatId ? `chat-${chatId}` : 'pigeon'),
       renotify: true,
       icon: '/icons/icon-192.png',
-      data: { chatId, secret: Boolean(payload.data && payload.data.secret) },
+      data: { chatId, secret: Boolean(payload.data && payload.data.secret), admin: Boolean(payload.data && payload.data.admin) },
     });
   })());
 });
@@ -152,15 +152,17 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const chatId = Number(event.notification.data && event.notification.data.chatId) || null;
   const secret = Boolean(event.notification.data && event.notification.data.secret);
+  const admin = Boolean(event.notification.data && event.notification.data.admin);
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
     if (!open) {
-      await self.clients.openWindow(chatId ? `/${secret ? 'secret' : 'chat'}/${chatId}` : '/');
+      await self.clients.openWindow(admin ? '/admin' : chatId ? `/${secret ? 'secret' : 'chat'}/${chatId}` : '/');
       return;
     }
     const client = await open.focus().catch(() => open);
-    if (chatId) client.postMessage({ type: 'pigeon:open-chat', chatId, secret });
+    if (admin) client.postMessage({ type: 'pigeon:open-admin' });
+    else if (chatId) client.postMessage({ type: 'pigeon:open-chat', chatId, secret });
   })());
 });
 

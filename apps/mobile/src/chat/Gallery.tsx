@@ -15,7 +15,7 @@ import { saveMedia } from './save-file';
 import { Viewer } from './Viewer';
 
 /** Newest first, one page at a time. */
-export function useGallery(chatId: number, kind: MediaKind) {
+export function useGallery(chatId: number, kind: MediaKind | 'postcard') {
   const [state, setState] = useState<{ items: MessageV2[]; hasMore: boolean; error: unknown; ready: boolean }>({ items: [], hasMore: false, error: null, ready: false });
   const busy = useRef(false);
   const load = useCallback(async (before?: number) => {

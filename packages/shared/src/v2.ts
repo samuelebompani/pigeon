@@ -24,7 +24,11 @@ export type UserV2 = PublicUser & UserExtras;
 
 export type ChatMember = { user: UserV2; role: MemberRole; joinedAt: string; readMessageId: number; deliveredMessageId: number };
 
-export type ChatSettings = { mutedUntil: string | null; archived: boolean; pinned: boolean };
+export type ChatSettings = {
+  mutedUntil: string | null; archived: boolean; pinned: boolean;
+  /** Set by hand, to come back to it. Only this person knows. Missing on older servers. */
+  markedUnread?: boolean;
+};
 
 /** `partner` stays set for direct and secret chats; groups use `group`. */
 export type GroupInfo = {
@@ -40,6 +44,8 @@ export type MediaAttachment = {
 
 export type Poll = {
   question: string; multiple: boolean; closed: boolean; totalVoters: number;
+  /** The answer the pigeon pecked. It is not a vote. Missing on older servers. */
+  pigeonPick?: number | null;
   options: Array<{ text: string; votes: number; mine: boolean; voterIds: number[] }>;
 };
 
@@ -196,6 +202,10 @@ export type ConversationV2 = Omit<ConversationSummary, 'partner' | 'lastMessage'
     settings: ChatSettings; lastMessage: MessageV2 | null;
     /** Up to which message everybody else has read and received: the ticks in the list. v2 only, missing on older servers. */
     receipts?: ChatReceipts;
+    /** The pigeon is out with somebody's postcard. v2 only, missing on older servers. */
+    awayUntil?: string | null;
+    /** Newest message this person's devices already confirmed; missing on older servers. */
+    deliveredId?: number;
   };
 export type ChatReceipts = { readMessageId: number; deliveredMessageId: number };
 /** totalUnread skips muted and archived chats. */

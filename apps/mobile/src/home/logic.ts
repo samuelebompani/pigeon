@@ -7,9 +7,10 @@ export const FILTERS = ['all', 'unread', 'groups', 'archived'] as const;
 export type ChatFilter = (typeof FILTERS)[number];
 
 export function filterChats(chats: ConversationV2[], filter: ChatFilter): ConversationV2[] {
+  const toRead = (c: ConversationV2) => c.unread > 0 || Boolean(c.settings.markedUnread);
   switch (filter) {
     case 'all': return chats.filter((c) => !c.settings.archived);
-    case 'unread': return chats.filter((c) => !c.settings.archived && c.unread > 0);
+    case 'unread': return chats.filter((c) => !c.settings.archived && toRead(c));
     case 'groups': return chats.filter((c) => !c.settings.archived && c.kind === 'group');
     case 'archived': return chats.filter((c) => c.settings.archived);
   }
@@ -41,17 +42,18 @@ export function isMentioned(
   return false;
 }
 
-export type Mood = 'pending' | 'sleepy' | 'hungry' | 'happy' | 'calm';
-type Pose = 'sleep' | 'peck' | 'happy' | 'coo' | 'dance' | 'read' | 'hop' | 'idle';
+export type Mood = 'away' | 'pending' | 'sleepy' | 'hungry' | 'happy' | 'calm';
+type Pose = 'fly' | 'sleep' | 'peck' | 'happy' | 'coo' | 'dance' | 'read' | 'hop' | 'idle';
 
 const CALM_POSES: Record<string, Pose> = { affectionate: 'coo', chaotic: 'dance', lazy: 'read', dramatic: 'hop', grumpy: 'idle' };
 
 /** What the little pigeon next to a chat is up to. Hungry only means looking for crumbs: it never guilt-trips. */
 export function pigeonMood(
-  pigeon: Pick<PigeonState, 'status' | 'hunger' | 'personality'> | null, hour: number,
+  pigeon: Pick<PigeonState, 'status' | 'hunger' | 'personality'> | null, hour: number, away = false,
 ): { mood: Mood; pose: Pose } | null {
   if (!pigeon) return null;
   if (pigeon.status === 'pending') return { mood: 'pending', pose: 'idle' };
+  if (away) return { mood: 'away', pose: 'fly' };
   if (pigeon.hunger >= 70) return { mood: 'hungry', pose: 'peck' };
   if (hour >= 23 || hour < 7) return { mood: 'sleepy', pose: 'sleep' };
   if (pigeon.hunger <= 20) return { mood: 'happy', pose: 'happy' };

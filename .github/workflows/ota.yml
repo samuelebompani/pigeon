@@ -64,7 +64,7 @@ jobs:
           fi
           cd apps/mobile
           MESSAGE="$(git log -1 --pretty=%s)"
-          npx --yes eas-cli@latest update \
+          npx --yes eas-cli@28.5.0 update \
             --branch preview \
             --environment preview \
             --message "${MESSAGE}" \
@@ -83,7 +83,7 @@ jobs:
           fi
           cd apps/mobile
           MESSAGE="$(git log -1 --pretty=%s)"
-          npx --yes eas-cli@latest update \
+          npx --yes eas-cli@28.5.0 update \
             --branch production \
             --environment production \
             --message "${MESSAGE}" \

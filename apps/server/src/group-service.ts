@@ -50,7 +50,7 @@ async function insertMembers(client: pg.PoolClient, chatId: number, userIds: num
      SELECT $1, unnest($2::int[]), $3, $4
      ON CONFLICT (chat_id, user_id) DO UPDATE
        SET left_at = NULL, role = EXCLUDED.role, joined_at = NOW(), visible_from_id = EXCLUDED.visible_from_id,
-           muted_until = NULL, archived = FALSE, pinned_at = NULL, delivered_message_id = 0`,
+           muted_until = NULL, archived = FALSE, pinned_at = NULL, marked_unread = FALSE, delivered_message_id = 0`,
     [chatId, userIds, role, visibleFrom],
   );
 }

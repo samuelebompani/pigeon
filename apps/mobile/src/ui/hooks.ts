@@ -15,6 +15,13 @@ export function useReducedMotion(): boolean {
     Platform.OS === 'web' && typeof window !== 'undefined'
       ? Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) : false);
   useEffect(() => {
+    if (Platform.OS === 'web') {
+      // Not AccessibilityInfo: in a browser it never lets go of its listeners.
+      const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+      const follow = () => setReduced(media.matches);
+      media?.addEventListener?.('change', follow);
+      return () => media?.removeEventListener?.('change', follow);
+    }
     let active = true;
     AccessibilityInfo.isReduceMotionEnabled().then((value) => {
       if (active) setReduced(Boolean(value));

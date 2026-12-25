@@ -223,7 +223,7 @@ function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width
   const rename = async () => {
     const next = await prompt({ title: t('nest.renameTitle'), body: t('nest.renameBody'), initial: active?.name ?? '', maxLength: PIGEON_NAME_MAX, confirmLabel: t('common.save') });
     if (!next || next === active?.name) return;
-    if (await run('rename', () => nestActions.rename(chatId, next))) scene.current?.say(t('nest.renamed', { name: next }));
+    if (await run('rename', () => nestActions.rename(chatId, next))) showToast(t('nest.renamed', { name: next }), { tone: 'success' });
   };
   const swap = async () => {
     if (await confirm({ title: t('pigeon.dovecoteSwapTitle'), body: t('nest.swapNote', { old: name }), confirmLabel: t('pigeon.dovecoteOpen') })) setSheet('dovecote');
@@ -282,9 +282,10 @@ function Nest({ chatId, width, partner, group, onBack }: { chatId: number; width
     );
   }
 
+  const openAlbum = () => router.push(`/chat/${chatId}/postcards` as never);
   const cards = [
     progress ? <ErrandCard key="errand" progress={progress} name={name} onGo={go} /> : null,
-    progress ? <SouvenirShelf key="shelf" souvenirs={progress.souvenirs} name={name} perRow={width < 340 ? 3 : 4} /> : null,
+    progress ? <SouvenirShelf key="shelf" souvenirs={progress.souvenirs} name={name} perRow={width < 340 ? 3 : 4} onAlbum={openAlbum} /> : null,
   ];
   const cardsRight = [
     <DiaryCard key="diary" diary={diary} onOpen={() => setSheet('diary')} />,

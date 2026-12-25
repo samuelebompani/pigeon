@@ -12,11 +12,16 @@ export const storage = {
         return null;
       }
     }
-    try {
-      return await SecureStore.getItemAsync(key);
-    } catch {
-      return null;
+    // The Keystore may fail for a moment while the phone starts: giving up at once would look like being signed out.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      try {
+        return await SecureStore.getItemAsync(key);
+      } catch {
+        // try again
+      }
     }
+    return null;
   },
   async set(key: string, value: string): Promise<void> {
     if (Platform.OS === 'web') {

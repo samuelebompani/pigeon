@@ -8,7 +8,7 @@ import { column } from '../../../src/home/column';
 import { PersonCard } from '../../../src/home/PersonCard';
 import { useAction } from '../../../src/home/useAction';
 import { useErrorText, useI18n } from '../../../src/i18n';
-import { openChat } from '../../../src/navigation';
+import { openChat, toChatList } from '../../../src/navigation';
 import { BottomInset, Button, ChatAvatar, EmptyState, Header, KeyboardScrollView, makeStyles, Screen, SkeletonRows, Txt } from '../../../src/ui';
 
 /** Where invite links land: /invite/CODE for a group, /invite/@name for a person. */
@@ -35,6 +35,7 @@ function GroupInvite({ code, onOpen }: { code: string; onOpen: (chatId: number) 
   const { t } = useI18n();
   const errorText = useErrorText();
   const styles = useStyles();
+  const router = useRouter();
   const { busy, run } = useAction();
   const [invite, setInvite] = useState<InvitePreview | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -44,7 +45,13 @@ function GroupInvite({ code, onOpen }: { code: string; onOpen: (chatId: number) 
   }, [code]);
   useEffect(load, [load]);
   if (error) {
-    return <EmptyState art={<PipPoster pose="sad" size={140} />} title={errorText(error)} body={(error as { code?: string }).code === 'group.invite_invalid' ? t('groups.invite.askNew') : undefined} action={{ title: t('common.retry'), onPress: load }} />;
+    const useless = (error as { code?: string }).code === 'group.invite_invalid';
+    return (
+      <EmptyState
+        art={<PipPoster pose="sad" size={140} />} title={errorText(error)} body={useless ? t('groups.invite.askNew') : undefined}
+        action={useless ? { title: t('groups.invite.toChats'), onPress: () => toChatList(router) } : { title: t('common.retry'), onPress: load }}
+      />
+    );
   }
   if (!invite) return <SkeletonRows count={2} />;
   const chat = { kind: 'group' as const, partner: null, group: { title: invite.title, description: invite.description, avatarUrl: invite.avatarUrl, memberCount: invite.memberCount, myRole: 'member' as const, inviteCode: null } };

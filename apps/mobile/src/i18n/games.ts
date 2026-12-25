@@ -70,7 +70,7 @@ export const en: Record<keyof typeof it, string> = {
   'games.race.tagline': 'A flight between the rooftops, to the finish line',
   'games.play': 'Play',
   'games.again': 'Again!',
-  'games.start': 'Ready!',
+  'games.start': 'Start!',
   'games.board': 'This week’s board',
   'games.boardEmpty': 'No scores this week. First place is free.',
   'games.boardReset': 'Every Monday starts afresh.',

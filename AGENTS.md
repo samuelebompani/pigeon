@@ -13,11 +13,11 @@ unless asked.
 
 ## Task: put this update on GitHub
 Run in a clean clone of the owner's repository (`git status` must show nothing). `ZIP` is the full path of `pigeon-2.zip`.
-This zip was made from `master` at commit `e7652b1` and contains everything in it.
+This zip was made from `master` at commit `e51acf9` and contains everything in it.
 ```bash
 git switch master && git pull
-git log --oneline e7652b1..HEAD   # expected: nothing. If it lists commits: stop, they are not in the zip. Ask the owner
-git switch -c pigeon-2-update
+git log --oneline e51acf9..HEAD   # expected: nothing. If it lists commits: stop, they are not in the zip. Ask the owner
+git switch -c pigeon-2-update-3
 git rm -rq .              # so that files deleted by the update do not stay
 unzip -q "$ZIP"           # no top folder: files land in the repository root
 ls AGENTS.md package.json apps/server apps/mobile packages/shared   # all must exist
@@ -26,18 +26,23 @@ npm run typecheck         # expected: no errors
 npm test                  # expected: 0 failures (2 skipped tests are normal)
 git add -A
 git status --short | grep -E "node_modules|\.env$"   # expected: nothing
-git commit -m "Server status for admins, back navigation, login keyboard"
+git commit -m "More reliable sending, small new features, security and speed fixes"
 ```
-Then stop and tell the owner that the branch `pigeon-2-update` is ready and nothing is online yet.
+Then stop and tell the owner that the branch `pigeon-2-update-3` is ready and nothing is online yet.
 
 ## What is in this update
-- Admin page: a "Server" tab (memory, processor, disk, logins, errors, database). Migration `007_server_samples` runs by itself.
-- Back: arrow, Android's button and the browser's Back go to the same place. Test: `apps/mobile/test/back-stack.test.ts`.
-- Website: the keyboard no longer closes on the login page (`KEYBOARD_DISMISS` in `src/ui/KeyboardArea.tsx`).
-  The earlier fix in `src/ui/hooks.ts` and the pinned `overrides` in `package.json` are kept.
+- **Sending and offline**: messages wait through server trouble instead of failing, lists catch up by themselves after a lost
+  answer, nothing is sent twice, disappearing messages leave no text behind (`apps/mobile/src/data/`).
+- **New**: who reacted (hold a reaction), postcard album, the pigeon picks a poll answer, mark a chat as unread, a button to
+  the first unread message, a notification to admins when the server is in trouble.
+- **Server**: faster chats with a pinned message and faster statistics, limits on memory use, safer login, recovery and account
+  deletion. Migration `008_small_things` runs by itself (two columns, three indexes; under a second for a million messages).
+- **Android**: camera on Android 7 to 9 (permission in `app.json`), login kept when the phone's key store answers late, and a
+  way out when saved data break the app: pressing "Riparti" twice reloads everything from the server.
+- Tests for all of this: `apps/server/test/fuzz.test.ts`, `security.test.ts`, `small-things.test.ts`, `apps/mobile/test/`.
 
 To release it: merge to `master` after the owner's yes (the server upgrades itself), then build a new APK (step 1 below).
-The new APK contains the Back fixes; the old one keeps working.
+The camera permission needs the new APK; the old one keeps working.
 
 ## Task: first release of version 2 (only if the server still runs version 1; ask before each step)
 0. **Ask the owner: "How was version 1 installed on the phones, from Google Play or from an APK file?"**

@@ -188,7 +188,7 @@ async function sendWeb(userIds: number[], payloads: Map<number, PushPayload>, ch
     for (let row = queue.shift(); row; row = queue.shift()) {
       const { title, body, data } = payloads.get(row.user_id) as PushPayload;
       const id = chatId ?? (typeof data?.chatId === 'number' ? data.chatId : 0);
-      const payload: WebPushPayload = { title, body, tag: `chat-${id}`, data: { ...data, chatId: id } };
+      const payload: WebPushPayload = { title, body, tag: data?.admin ? 'admin' : `chat-${id}`, data: { ...data, chatId: id } };
       try {
         await sendToBrowser(row, JSON.stringify(payload));
       } catch (err) {

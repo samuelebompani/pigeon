@@ -29,7 +29,10 @@ export type VerifiedName = { name: string; username: string };
 type Partner = SecretChatInfo['partner'];
 export const nameOf = (partner: Partner): VerifiedName => ({ name: partner.displayName || partner.username, username: partner.username });
 
-export type OutboxLetter = { id: number; counter: number; nonce: string; ciphertext: string; text: string; sentAt: number };
+export type OutboxLetter = { id: number; counter: number; nonce: string; ciphertext: string; text: string; sentAt: number;
+  /** False until the first try to post it; missing on letters saved by an older version. */
+  tried?: boolean;
+};
 
 type SavedChain = { key: string; next: number };
 type ChatState = {
@@ -418,7 +421,7 @@ export class SecretSessions {
     state.lastId += 1;
     const letter: OutboxLetter = {
       id: state.lastId, counter: out.sealed.counter, nonce: toBase64(out.sealed.nonce),
-      ciphertext: toBase64(out.sealed.ciphertext), text, sentAt,
+      ciphertext: toBase64(out.sealed.ciphertext), text, sentAt, tried: false,
     };
     state.outbox.push(letter);
     await save();
@@ -497,6 +500,11 @@ export class SecretSessions {
 
   acknowledged = (chatId: number, upToId: number) => this.edit(chatId, (s) => {
     s.acked = Math.max(s.acked, upToId);
+  });
+
+  markTried = (chatId: number, id: number) => this.edit(chatId, (s) => {
+    const letter = s.outbox.find((o) => o.id === id);
+    if (letter) letter.tried = true;
   });
 
   markRead = (chatId: number) => this.edit(chatId, (s) => {

@@ -14,6 +14,7 @@ import { SpaceMono_400Regular } from '@expo-google-fonts/space-mono/400Regular';
 import type { Locale } from '@pigeon/shared';
 import { AuthProvider, useAuth } from '../src/auth';
 import { DataBridge } from '../src/data/DataBridge';
+import { sync } from '../src/data/client';
 import { I18nProvider } from '../src/i18n';
 import { isInvited, rememberPath, setCurrentPath, takePendingPath } from '../src/navigation';
 import { GlobalNotifier } from '../src/notifications';
@@ -53,6 +54,8 @@ function BootSplash() {
     </View>
   );
 }
+
+const forgetPages = () => sync.forgetPages();
 
 const PUBLIC = new Set(['login', 'register', 'recover', 'legal']);
 
@@ -128,7 +131,7 @@ export default function RootLayout() {
       <ThemeProvider>
         <AuthProvider>
           <I18nBridge>
-            <RootErrorBoundary>
+            <RootErrorBoundary onStuck={forgetPages}>
               <DataBridge />
               <ToastProvider>
                 <DialogProvider>

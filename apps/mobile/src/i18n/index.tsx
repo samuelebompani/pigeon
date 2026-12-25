@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Platform } from 'react-native';
 import { LOCALES, type Locale } from '@pigeon/shared';
 import { storage } from '../storage';
 import { lookup, translate, type TranslationVars } from './translate';
@@ -55,6 +56,11 @@ export function I18nProvider({
       active = false;
     };
   }, [userLocale]);
+
+  // Screen readers choose the voice from it, and browsers whether to offer a translation.
+  useEffect(() => {
+    if (Platform.OS === 'web') document.documentElement.lang = locale;
+  }, [locale]);
 
   const setLocale = useCallback(
     (next: Locale) => {

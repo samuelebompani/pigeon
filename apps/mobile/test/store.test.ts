@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { OutboxEntry } from '../src/data/model';
+import { toggleReaction, type OutboxEntry } from '../src/data/model';
 import { Store, type Topic } from '../src/data/store';
 import { chat, conversation, FRIEND, home, ME, message, range } from './helpers';
 
@@ -173,4 +173,13 @@ test('a quote follows its original when that is edited, deleted or removed', () 
   assert.equal(store.getMessage(10, 'm3')?.replyTo?.deleted, true);
   store.removeMessage(10, 2);
   assert.deepEqual([store.getMessage(10, 'm4')?.replyTo?.deleted, store.getMessage(10, 'm4')?.replyTo?.content], [true, '']);
+});
+
+test('my reaction moves at once, with its owner', () => {
+  const base = [{ emoji: '🔥', count: 2, mine: true, userIds: [2, 1] }, { emoji: '👍', count: 1, mine: false, userIds: [3] }];
+  assert.deepEqual(toggleReaction(base, '👍', 1), [{ emoji: '🔥', count: 1, mine: false, userIds: [2] }, { emoji: '👍', count: 2, mine: true, userIds: [3, 1] }]);
+  assert.deepEqual(toggleReaction(base, '🔥', 1)[0], { emoji: '🔥', count: 1, mine: false, userIds: [2] });
+  assert.deepEqual(toggleReaction([], '🎉', 1), [{ emoji: '🎉', count: 1, mine: true, userIds: [1] }]);
+  // An older server never said who: nothing is made up.
+  assert.equal(toggleReaction([{ emoji: '🔥', count: 1, mine: false }], '🔥', 1)[0].userIds, undefined);
 });

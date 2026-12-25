@@ -11,7 +11,7 @@ import { nest as nestActions } from '../data';
 import { formatDay } from '../format';
 import { useErrorText, useI18n } from '../i18n';
 import { makeStyles, useTheme, type ThemeColors } from '../theme';
-import { Button, Press, ProgressRing, Sheet, SkeletonRows, Txt, useToast } from '../ui';
+import { Button, Press, ProgressRing, Sheet, SkeletonRows, Txt, useToast, ListRow } from '../ui';
 import { levelFraction } from './life';
 import { unlockNames } from './names';
 
@@ -74,8 +74,8 @@ export function ErrandCard({ progress, name, onGo }: {
 }
 
 // --- Souvenirs ----------------------------------------------------------------------------------------------
-export const SouvenirShelf = memo(function SouvenirShelf({ souvenirs, name, perRow = 4 }: {
-  souvenirs: PigeonProgress['souvenirs']; name: string; perRow?: number;
+export const SouvenirShelf = memo(function SouvenirShelf({ souvenirs, name, perRow = 4, onAlbum }: {
+  souvenirs: PigeonProgress['souvenirs']; name: string; perRow?: number; onAlbum: () => void;
 }) {
   const { t, locale } = useI18n();
   const styles = useStyles();
@@ -116,6 +116,7 @@ export const SouvenirShelf = memo(function SouvenirShelf({ souvenirs, name, perR
           </View>
         ))}
       </View>
+      <ListRow icon="mail-open-outline" title={t('postcard.album')} chevron onPress={onAlbum} />
     </View>
   );
 });

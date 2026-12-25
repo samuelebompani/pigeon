@@ -21,6 +21,11 @@ const MONTHS: Record<Locale, string[]> = {
   en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
 };
 
+const WEEKDAYS: Record<Locale, string[]> = {
+  it: ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+};
+
 function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
@@ -32,6 +37,7 @@ export function formatDay(iso: string, locale: Locale): string {
   const diffDays = Math.round((today - day) / 86400_000);
   if (diffDays === 0) return locale === 'it' ? 'Oggi' : 'Today';
   if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
+  if (diffDays > 1 && diffDays < 7) return WEEKDAYS[locale][d.getDay()];
   return shortDate(d, locale);
 }
 
@@ -40,12 +46,13 @@ function shortDate(d: Date, locale: Locale): string {
   return d.getFullYear() === new Date().getFullYear() ? base : `${base} ${d.getFullYear()}`;
 }
 
-/** Compact timestamp for lists: time today, "Yesterday", otherwise short date. */
+/** Compact timestamp for lists: time today, "Yesterday", the day of the week, otherwise short date. */
 export function formatListTime(iso: string, locale: Locale): string {
   const d = new Date(iso);
   const diffDays = Math.round((startOfDay(new Date()) - startOfDay(d)) / 86400_000);
   if (diffDays <= 0) return formatTime(iso);
   if (diffDays === 1) return locale === 'it' ? 'Ieri' : 'Yesterday';
+  if (diffDays < 7) return WEEKDAYS[locale][d.getDay()];
   return shortDate(d, locale);
 }
 

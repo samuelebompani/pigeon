@@ -5,7 +5,7 @@ import type {
 import { ApiRequestError, type Api } from './http';
 import { fullChat, fullHome } from './compat';
 import { volatileDb, type LocalDb } from './local-db';
-import type { Draft, OutboxAttachment, OutboxEntry, OutgoingMessage } from './model';
+import { setServerTime, type Draft, type OutboxAttachment, type OutboxEntry, type OutgoingMessage } from './model';
 import { Outbox, type AttachmentFiles } from './outbox';
 import type { Realtime, RealtimeEvent } from './realtime-client';
 import type { Store } from './store';
@@ -34,6 +34,8 @@ export type SyncDeps = {
   saveDelayMs?: number;
   /** Pause before asking the disk again whose data it holds. */
   ownerRetryMs?: number;
+  /** First pause before asking again for something the network lost. */
+  retryMs?: number;
 };
 
 type Page = { messages: MessageV2[]; hasMore: boolean };
@@ -54,6 +56,8 @@ export class Sync {
   private homeAgain = false;
   private saves = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void>; value: () => unknown }>();
   private readSent = new Map<number, number>();
+  /** Chats opened while offline that the server still has as marked unread. */
+  private unmark = new Set<number>();
   private deliveredSent = new Map<number, number>();
   private deliveredTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private typingSent = new Map<number, { at: number; stop: ReturnType<typeof setTimeout> }>();
@@ -117,7 +121,9 @@ export class Sync {
     });
     for (const [chatId, message] of this.early.splice(0)) this.outbox.enqueue(chatId, message);
     this.sweeper = setInterval(() => {
-      store.sweepExpired();
+      const swept = store.sweepExpired();
+      for (const chatId of swept) this.saveChat(chatId);
+      if (swept.length > 0) this.saveHome();
       store.sweepTyping();
     }, 2000);
     const [home, drafts] = await Promise.all([
@@ -170,14 +176,15 @@ export class Sync {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = null;
     for (const { timer } of this.saves.values()) clearTimeout(timer);
-    for (const timer of this.deliveredTimers.values()) clearTimeout(timer);
+    for (const timer of [...this.deliveredTimers.values(), ...this.retrying.values()]) clearTimeout(timer);
     for (const { stop } of this.typingSent.values()) clearTimeout(stop);
-    for (const map of [this.saves, this.deliveredTimers, this.typingSent, this.readSent, this.deliveredSent,
+    for (const map of [this.saves, this.deliveredTimers, this.typingSent, this.readSent, this.deliveredSent, this.retrying, this.tries,
       this.hydrating, this.loads]) map.clear();
     this.homeLoad = null;
     this.homeAgain = false;
     this.recent = [];
     this.stale.clear();
+    this.unmark.clear();
     this.store.reset();
     this.stopping = this.stopping.then(async () => {
       if (wipe) await this.wipeDisk();
@@ -210,19 +217,47 @@ export class Sync {
     return true;
   }
 
+  private retrying = new Map<string, ReturnType<typeof setTimeout>>();
+  private tries = new Map<string, number>();
+  /** An answer lost while the socket stays up is asked for again, more and more slowly. */
+  private again(key: string, session: number, error: unknown, run: () => void): void {
+    if (!this.alive(session) || this.retrying.has(key) || !(error instanceof ApiRequestError)) return;
+    if (!error.retryable && error.status !== 401) return;
+    const n = (this.tries.get(key) ?? 0) + 1;
+    this.tries.set(key, n);
+    this.retrying.set(key, setTimeout(() => {
+      this.retrying.delete(key);
+      if (this.alive(session) && this.store.isOnline()) run();
+    }, Math.min(60_000, (this.deps.retryMs ?? 2000) * 2 ** (n - 1))));
+  }
+
   private alive(session: number): boolean {
     return session === this.session;
   }
 
   // --- Disk ------------------------------------------------------------------------
+  private keepPages = true;
+  /**
+   * Throws away the saved copies of what the server has, for when the app cannot even draw them. Messages still to
+   * send, drafts and sealed letters stay. Nothing is saved again until the app restarts: memory may hold the same fault.
+   */
+  async forgetPages(): Promise<void> {
+    this.keepPages = false;
+    const { db } = this.deps;
+    const pages = await Promise.all(['home', 'chat:', 'nest:'].map((prefix) => db.entries(prefix)));
+    await Promise.all(pages.flat().map(([key]) => db.remove(key)));
+  }
+
   private saveSoon(key: string, value: () => unknown): void {
+    if (!this.keepPages && !key.startsWith('draft:')) return;
     const old = this.saves.get(key);
     if (old) clearTimeout(old.timer);
     const session = this.session;
     const run = async () => {
       await this.opening;
       if (!this.alive(session)) return;
-      if (this.saves.get(key)?.run === run) this.saves.delete(key);
+      if (this.saves.get(key)?.run !== run) return; // the chat is gone, or a newer save is waiting
+      this.saves.delete(key);
       await this.db.set(key, value());
     };
     this.saves.set(key, { run, value, timer: setTimeout(() => void run(), this.deps.saveDelayMs ?? 600) });
@@ -283,15 +318,17 @@ export class Sync {
     const run: Promise<void> = this.deps.api.request<HomePayloadV2>('/api/home')
       .then((home) => {
         if (!this.alive(session)) return;
+        this.tries.delete('home');
         this.store.applyHome(home);
         this.saveHome();
         for (const c of home.conversations) {
-          if (c.lastMessage && c.unread > 0 && c.lastMessage.userId !== this.store.me?.id) this.delivered(c.chatId, c.lastMessage.id);
+          if (c.lastMessage && c.unread > 0 && c.lastMessage.userId !== this.store.me?.id && c.lastMessage.id > (c.deliveredId ?? 0)) this.delivered(c.chatId, c.lastMessage.id);
         }
         void this.warm(home);
       })
       .catch((error: unknown) => {
         if (this.alive(session)) this.store.patchHome({ refreshing: false, error });
+        this.again('home', session, error, () => void this.loadHome());
       })
       .finally(() => {
         if (this.homeLoad !== run) return;
@@ -330,6 +367,14 @@ export class Sync {
 
   // --- Chats ---------------------------------------------------------------------------
   /** A screen shows this chat. Returns the function to call when it goes away. */
+  /** Everything was read: the "new messages" line must not be there the next time. */
+  private forgetReadLine(chatId: number): void {
+    const { firstUnreadId } = this.store.getChat(chatId);
+    if (firstUnreadId === null || (this.readSent.get(chatId) ?? 0) < firstUnreadId) return;
+    this.store.patchChat(chatId, { firstUnreadId: null });
+    this.saveChat(chatId);
+  }
+
   openChat(chatId: number): () => void {
     this.open.set(chatId, (this.open.get(chatId) ?? 0) + 1);
     this.recent = [chatId, ...this.recent.filter((id) => id !== chatId)];
@@ -337,7 +382,10 @@ export class Sync {
     return () => {
       const left = (this.open.get(chatId) ?? 1) - 1;
       if (left > 0) this.open.set(chatId, left);
-      else this.open.delete(chatId);
+      else {
+        this.open.delete(chatId);
+        this.forgetReadLine(chatId);
+      }
       this.stopTyping(chatId);
     };
   }
@@ -357,6 +405,7 @@ export class Sync {
         const { gapAfter } = this.store.applyChat(state, 'server');
         if (gapAfter !== null) await this.fillGap(chatId, gapAfter, state.messages[0].id, session);
         if (!this.alive(session)) return;
+        this.tries.delete(`chat:${chatId}`);
         this.store.patchChat(chatId, { loading: false });
         this.saveChat(chatId);
         if (this.open.has(chatId) && this.stale.delete(chatId)) await this.recheckOlder(chatId, state.messages[0]?.id, session);
@@ -364,6 +413,7 @@ export class Sync {
         if (!this.alive(session)) return;
         if (isGone(error)) this.forgetChat(chatId);
         this.store.patchChat(chatId, { loading: false, error });
+        this.again(`chat:${chatId}`, session, error, () => { if (this.open.has(chatId)) void this.reloadChat(chatId); });
       }
     })().finally(() => {
       if (this.loads.get(chatId) === run) this.loads.delete(chatId);
@@ -398,19 +448,20 @@ export class Sync {
       if (!this.alive(session)) return;
       this.store.applyOlder(chatId, page.messages, before, page.hasMore);
       this.saveChat(chatId);
+      if (page.hasMore) await this.recheckOlder(chatId, page.messages[0]?.id, session);
     } catch {
       this.stale.add(chatId);
     }
   }
 
-  async loadOlder(chatId: number): Promise<void> {
+  async loadOlder(chatId: number, limit?: number): Promise<void> {
     const view = this.store.getChat(chatId);
     const oldest = this.store.getServerMessages(chatId)[0]?.id;
     if (!view.hasMore || view.loadingOlder || !oldest) return;
     const session = this.session;
     this.store.patchChat(chatId, { loadingOlder: true });
     try {
-      const page = await this.deps.api.request<Page>(`/api/chats/${chatId}/messages?before=${oldest}`);
+      const page = await this.deps.api.request<Page>(`/api/chats/${chatId}/messages?before=${oldest}${limit ? `&limit=${limit}` : ''}`);
       if (!this.alive(session)) return;
       // The history may have been reloaded meanwhile; then this page no longer joins up.
       if (this.store.getServerMessages(chatId)[0]?.id === oldest) {
@@ -427,11 +478,11 @@ export class Sync {
   async loadUntil(chatId: number, messageId: number): Promise<boolean> {
     const has = () => this.store.getServerMessages(chatId).some((m) => m.id === messageId);
     await this.loadChat(chatId);
-    for (let page = 0; page < 40 && !has(); page++) {
+    for (let page = 0; page < 500 && !has(); page++) {
       const oldest = this.store.getServerMessages(chatId)[0]?.id ?? 0;
       if (!this.store.getChat(chatId).hasMore || oldest <= messageId) break;
       try {
-        await this.loadOlder(chatId);
+        await this.loadOlder(chatId, 200);
       } catch {
         break;
       }
@@ -497,16 +548,48 @@ export class Sync {
   // --- Read, delivered, typing ---------------------------------------------------------------
   /** Marks everything up to the newest message as read. Safe to call often. */
   markRead(chatId: number): void {
+    const settings = this.store.getConversation(chatId)?.settings;
+    if (settings?.markedUnread) {
+      const cleared = { ...settings, markedUnread: false };
+      this.store.updateConversation(chatId, (c) => ({ ...c, settings: cleared }));
+      this.store.patchInfo(chatId, { settings: cleared });
+      this.saveHome();
+      this.sendUnmark(chatId);
+    }
     const last = this.store.getServerMessages(chatId).at(-1)?.id ?? 0;
     if (last === 0 || (this.readSent.get(chatId) ?? 0) >= last) return;
     const { info } = this.store.getChat(chatId);
     if (info && info.rawStatus !== 'accepted') return;
-    this.readSent.set(chatId, last);
     this.store.updateConversation(chatId, (c) => (c.unread === 0 ? c : { ...c, unread: 0 }));
     this.saveHome();
-    void this.deps.api.request(`/api/chats/${chatId}/read`, { method: 'POST', body: { lastMessageId: last } }).catch(() => {
-      if (this.readSent.get(chatId) === last) this.readSent.delete(chatId);
+    this.sendRead(chatId, last);
+  }
+
+  private sendRead(chatId: number, last: number): void {
+    const { session } = this;
+    const key = `read:${chatId}`;
+    this.readSent.set(chatId, last);
+    if (this.homeLoad) this.homeAgain = true; // that list may still count these as unread
+    void this.deps.api.request(`/api/chats/${chatId}/read`, { method: 'POST', body: { lastMessageId: last } }).then(() => this.tries.delete(key), (error: unknown) => {
+      if (!this.alive(session) || this.readSent.get(chatId) !== last) return;
+      this.readSent.delete(chatId);
+      this.again(key, session, error, () => { if (!this.readSent.has(chatId)) this.sendRead(chatId, last); });
     });
+  }
+
+  /** The network may be back: a short break does not even close the socket. */
+  sendWaiting(): void {
+    this.outbox?.kick();
+    for (const chatId of this.unmark) {
+      if (this.store.getConversation(chatId)?.settings.markedUnread) this.unmark.delete(chatId); // marked again since
+      else this.sendUnmark(chatId);
+    }
+  }
+
+  private sendUnmark(chatId: number): void {
+    this.unmark.add(chatId);
+    void this.deps.api.request(`/api/chats/${chatId}/settings`, { method: 'PATCH', body: { markedUnread: false } })
+      .then(() => this.unmark.delete(chatId), (error) => { if (isGone(error)) this.unmark.delete(chatId); });
   }
 
   private delivered(chatId: number, messageId: number): void {
@@ -584,13 +667,18 @@ export class Sync {
   // --- Events ---------------------------------------------------------------------------------------
   handle(event: RealtimeEvent): void {
     const { store } = this;
+    // The list being loaded may be older than this.
+    if (this.homeLoad && ['message:new', 'message:updated', 'chat:read'].includes(event.type)) this.homeAgain = true;
     switch (event.type) {
+      case 'hello':
+        setServerTime(event.now);
+        return;
       case 'ws:connected':
         store.setOnline(true);
         this.readSent.clear();
         void this.loadHome();
         for (const chatId of this.open.keys()) void this.reloadChat(chatId);
-        this.outbox?.kick();
+        this.sendWaiting();
         return;
       case 'ws:disconnected':
         store.setOnline(false);
@@ -608,11 +696,14 @@ export class Sync {
         store.replace(event.chatId, event.message);
         this.saveChat(event.chatId);
         return;
-      case 'message:removed':
+      case 'message:removed': {
         store.removeMessage(event.chatId, event.messageId);
         this.saveChat(event.chatId);
-        if (store.getConversation(event.chatId)?.lastMessage?.id === event.messageId) void this.loadHome();
+        // A disappearing message may have left the list already: then the last one there is older, or missing.
+        const chat = store.getConversation(event.chatId);
+        if (chat && (chat.unread > 0 || (chat.lastMessage?.id ?? 0) <= event.messageId)) void this.loadHome();
         return;
+      }
       case 'typing':
         if (event.userId !== store.me?.id) store.setTyping(event.chatId, event.userId, event.typing);
         return;
@@ -622,6 +713,7 @@ export class Sync {
           // Read on another device.
           store.updateConversation(event.chatId, (c) =>
             (c.unread > 0 && (c.lastMessage?.id ?? 0) <= event.lastReadMessageId ? { ...c, unread: 0 } : c));
+          if ((store.getConversation(event.chatId)?.unread ?? 0) > 0) void this.loadHome(); // read only in part
         }
         return;
       case 'chat:delivered':

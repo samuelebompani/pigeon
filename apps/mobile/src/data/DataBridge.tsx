@@ -51,7 +51,7 @@ export function DataBridge(): null {
   useEffect(() => {
     const stopWatching = onAppVisible((visible) => {
       realtime.setActive(visible, Platform.OS !== 'web');
-      if (visible) sync.outbox?.kick();
+      if (visible) sync.sendWaiting();
       else void sync.flush();
     });
     // Android may stop timers in the background: make sure drafts are written on the way out.
@@ -64,7 +64,7 @@ export function DataBridge(): null {
     }
     const back = () => {
       realtime.nudge();
-      sync.outbox?.kick();
+      sync.sendWaiting();
     };
     const leaving = () => void sync.flush();
     window.addEventListener('online', back);

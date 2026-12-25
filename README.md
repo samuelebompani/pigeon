@@ -35,11 +35,11 @@ One TypeScript codebase for all three platforms:
 
 ## Features
 
-- **Chats**: 1:1 and groups (roles, invite links with QR). Text up to 4000 characters, photos, videos, files, voice notes, polls, pigeon stickers, replies, reactions, mentions, editing (15 minutes), deleting for everyone, forwarding, pinning, saved messages, disappearing messages, search, link previews. Sent, delivered and read marks, typing and last seen (opt-in).
+- **Chats**: 1:1 and groups (roles, invite links with QR). Text up to 4000 characters, photos, videos, files, voice notes, polls, pigeon stickers, replies, reactions, mentions, editing (15 minutes), deleting for everyone, forwarding, pinning, saved messages, disappearing messages, search, link previews, chats marked as unread, who reacted with what. Sent, delivered and read marks, typing and last seen (opt-in).
 - **Works offline**: cached chats open without a network, and messages written offline leave by themselves later.
 - **Sealed letters**: opt-in, text-only 1:1 chats encrypted between two devices (X25519, HKDF, XChaCha20-Poly1305), with a safety number to compare. No independent expert has checked this encryption.
 - **The pigeon**: five personalities, life stages, hunger, and a shared level that never goes down. It makes sounds and gestures, never human sentences (`packages/shared/src/pigeon-voice.ts`). Levels unlock accessories, feathers, food and views; whatever a pigeon has worn stays available to it. Christmas things are for everybody from 1 December to 6 January.
-- **Postcards** that the pigeon really carries for 10 minutes to 24 hours, souvenirs, a diary, a small daily errand and two games with a weekly leaderboard.
+- **Postcards** that the pigeon really carries for 10 minutes to 24 hours, an album of them, souvenirs, a diary, a small daily errand and two games with a weekly leaderboard.
 - **Accounts**: Argon2id passwords, ten one-time recovery codes, optional recovery email, list of devices, data export, account deletion, blocking and reporting.
 - **Italian and English**, light and dark. Italian texts are written so that nobody's gender is assumed (`apps/mobile/src/neutral.test.ts`).
 
@@ -238,7 +238,7 @@ All routes are under `/api`, JSON in/out, `Authorization: Bearer <accessToken>` 
 | `POST /api/chats/group` · `PATCH /api/chats/:id/group` · `/members` · `/invite/reset` | Groups, members, roles, invite link |
 | `GET /api/invites/:code` · `POST /api/invites/:code/join` | Open and use a group invite |
 | `POST /api/media` · `GET /api/chats/:id/media` | Upload photos, videos and files · list them |
-| `POST /api/messages/:id/vote` · `/poll/close` | Polls |
+| `POST /api/messages/:id/vote` · `/poll/close` · `/poll/peck` | Polls; the pigeon picks one of the most voted answers |
 | `/api/secret…` | Sealed letters: requests and encrypted envelopes |
 | `/api/push/web…` | Web Push key and subscriptions |
 | `POST/DELETE /api/push/token` | Register / remove Expo push token |

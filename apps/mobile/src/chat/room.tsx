@@ -19,6 +19,9 @@ export type RoomActions = {
   /** False when the vote did not arrive. */
   vote: (message: ChatMessage, options: number[]) => Promise<boolean>;
   openVoters: (message: ChatMessage) => void;
+  openReactors: (message: ChatMessage) => void;
+  /** The pigeon picks an answer. */
+  peck: (message: ChatMessage) => Promise<void>;
   openNest: () => void;
 };
 

@@ -28,9 +28,9 @@ import {
 } from './chat-service';
 import { exec, one, tx } from './db';
 import { badRequest, conflict, forbidden, notFound, tooMany } from './errors';
-import { emitChatUpdated, emitDisappearing, emitPigeon, emitPinned, emitToChat } from './events';
+import { emitChatUpdated, emitDisappearing, emitPigeon, emitPinned, emitFromMember } from './events';
 import { jsonBody, loadChat, MAX_ID, parseBody, respond } from './http';
-import { sendMessage, validateContent } from './message-service';
+import { consumeMessageLimits, sendMessage, validateContent } from './message-service';
 import { releasePendingPigeon } from './pigeon-service';
 import { recordHit, withinLimit } from './ratelimit';
 import { sendToUser } from './realtime';
@@ -127,6 +127,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     if (other.id === user.id) throw badRequest('chat.self');
     if (await isBlockedBetween(user.id, other.id)) throw forbidden('chat.blocked');
 
+    consumeMessageLimits(user, false); // or the request would arrive without its message
     const { chat, created } = await openDirectChat(user, other.id);
     if (chat.status === 'accepted') throw conflict('chat.already_open');
     const { message } = await sendMessage(user, await getChatForUser(chat.id, user.id), { content });
@@ -174,6 +175,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     mutedUntil: z.string().max(40).nullable().optional(),
     archived: z.boolean().optional(),
     pinned: z.boolean().optional(),
+    markedUnread: z.boolean().optional(),
   });
 
   api.patch('/api/chats/:id/settings', async (c) => {
@@ -190,9 +192,10 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const row = await one<MemberRow>(
       `UPDATE chat_members
           SET muted_until = $3, archived = COALESCE($4, archived),
-              pinned_at = CASE WHEN $5::boolean IS NULL THEN pinned_at WHEN $5 THEN COALESCE(pinned_at, NOW()) END
+              pinned_at = CASE WHEN $5::boolean IS NULL THEN pinned_at WHEN $5 THEN COALESCE(pinned_at, NOW()) END,
+              marked_unread = COALESCE($6, marked_unread)
         WHERE chat_id = $1 AND user_id = $2 AND left_at IS NULL RETURNING *`,
-      [chat.id, user.id, mutedUntil, body.archived ?? null, body.pinned ?? null],
+      [chat.id, user.id, mutedUntil, body.archived ?? null, body.pinned ?? null, body.markedUnread ?? null],
     );
     const settings: ChatSettings = chatSettings(row ?? member);
     // Only the user's own devices: nobody else learns that they were muted.
@@ -208,6 +211,10 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const chatId = access.chat.id;
     const body = parseBody(z.object({ lastMessageId: z.number().int().nonnegative().optional() }), await jsonBody(c));
     const upTo = body.lastMessageId ?? Number.MAX_SAFE_INTEGER;
+    if (access.member.marked_unread) {
+      const row = await one<MemberRow>('UPDATE chat_members SET marked_unread = FALSE WHERE chat_id = $1 AND user_id = $2 RETURNING *', [chatId, user.id]);
+      if (row) sendToUser(user.id, { type: 'chat:settings', chatId, settings: chatSettings(row) }, { v2Only: true });
+    }
     const before = await lastRead(chatId, user.id);
     await exec(
       `INSERT INTO chat_reads (chat_id, user_id, last_read_message_id, updated_at)
@@ -224,13 +231,13 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const deliveredMessageId = await advanceDelivered(chatId, user.id, upTo);
     const live = await isLive(access);
     if (live && deliveredMessageId !== null) {
-      await emitToChat(chatId, { type: 'chat:delivered', chatId, userId: user.id, deliveredMessageId }, user.id);
+      await emitFromMember(chatId, { type: 'chat:delivered', chatId, userId: user.id, deliveredMessageId }, user.id);
     }
     if (lastReadMessageId > before) {
       const event = { type: 'chat:read', chatId, userId: user.id, lastReadMessageId } as const;
       // The user's other devices always need it, to clear their badge.
       sendToUser(user.id, event, { v2Only: access.chat.kind === 'group' });
-      if (live && user.read_receipts) await emitToChat(chatId, event, user.id);
+      if (live && user.read_receipts) await emitFromMember(chatId, event, user.id);
     }
     return c.json({ lastReadMessageId });
   });
@@ -242,7 +249,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const body = parseBody(z.object({ lastMessageId: z.number().int().nonnegative() }), await jsonBody(c));
     const deliveredMessageId = await advanceDelivered(chatId, user.id, body.lastMessageId);
     if (deliveredMessageId !== null && (await isLive(access))) {
-      await emitToChat(chatId, { type: 'chat:delivered', chatId, userId: user.id, deliveredMessageId }, user.id);
+      await emitFromMember(chatId, { type: 'chat:delivered', chatId, userId: user.id, deliveredMessageId }, user.id);
     }
     return c.json({ ok: true });
   });
@@ -255,7 +262,7 @@ export function registerChatRoutes(api: Hono<AppEnv>): void {
     const allowed = withinLimit(`typing:${user.id}`, 120, 60_000);
     if (allowed) recordHit(`typing:${user.id}`);
     if (allowed && (await isLive(access))) {
-      await emitToChat(access.chat.id, { type: 'typing', chatId: access.chat.id, userId: user.id, typing: body.typing }, user.id);
+      await emitFromMember(access.chat.id, { type: 'typing', chatId: access.chat.id, userId: user.id, typing: body.typing }, user.id);
     }
     return c.json({ ok: true });
   });

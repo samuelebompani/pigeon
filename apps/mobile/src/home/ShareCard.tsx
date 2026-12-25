@@ -30,8 +30,8 @@ export function ShareCard({ link, title, body, message, size = 188, children }: 
       {body ? <Txt variant="small" center style={{ maxWidth: 320 }}>{body}</Txt> : null}
       <Txt variant="small" color="primary" center selectable numberOfLines={2}>{link.replace(/^https?:\/\//, '')}</Txt>
       <View style={styles.buttons}>
-        <Button title={t('home.share.share')} icon={Platform.OS === 'ios' ? 'share-outline' : 'share-social-outline'} style={{ flex: 1 }} onPress={() => void share()} />
-        <Button title={t('home.share.copy')} icon="copy-outline" variant="soft" style={{ flex: 1 }} onPress={() => void run('copy', () => copyText(link), t('home.share.copied'))} />
+        <Button title={t('home.share.share')} icon={Platform.OS === 'ios' ? 'share-outline' : 'share-social-outline'} style={{ flexGrow: 1 }} onPress={() => void share()} />
+        <Button title={t('home.share.copy')} icon="copy-outline" variant="soft" style={{ flexGrow: 1 }} onPress={() => void run('copy', () => copyText(link), t('home.share.copied'))} />
       </View>
       {children}
     </View>
@@ -41,5 +41,5 @@ export function ShareCard({ link, title, body, message, size = 188, children }: 
 const useStyles = makeStyles(({ colors, radius }) => ({
   card: { alignItems: 'center', gap: 8, padding: 18, borderRadius: radius.xl, backgroundColor: colors.pinkSoft },
   paper: { padding: 14, borderRadius: radius.lg, backgroundColor: '#FFFFFF', marginBottom: 6 },
-  buttons: { flexDirection: 'row', gap: 8, alignSelf: 'stretch', maxWidth: 360, width: '100%', marginHorizontal: 'auto', marginTop: 6 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignSelf: 'stretch', maxWidth: 360, width: '100%', marginHorizontal: 'auto', marginTop: 6 },
 }));

@@ -1,10 +1,10 @@
 // What opens on top of a chat: message menu, forward, who has read it, voters, report.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { REPORT_DETAILS_MAX, REPORT_REASONS, type ChatMember, type Poll, type ReportReason } from '@pigeon/shared';
 import { DeliveryGlyph } from '../art/icons';
-import { chats, chatTitle, displayName, groups, messages as letters, useDelivery, useHome, type ChatInfo, type ChatMessage } from '../data';
+import { chats, chatTitle, displayName, groups, messages as letters, useDelivery, useHome, useSettings, type ChatInfo, type ChatMessage } from '../data';
 import { formatDay, formatTime } from '../format';
 import { useErrorText, useI18n } from '../i18n';
 import { useTheme } from '../theme';
@@ -12,6 +12,7 @@ import {
   Button, ChatAvatar, EmptyState, Field, IconButton, ListRow, Menu, Press, SearchField, Sheet, SkeletonRows, Txt, UserAvatar, useToast, type MenuItem,
 } from '../ui';
 import { EmojiPicker, quickReactions } from './EmojiPicker';
+import { newClientId } from '../data/model';
 import type { Anchor } from './room';
 
 /** Reactions on top, then everything you can do with a message. */
@@ -75,9 +76,12 @@ export function ForwardSheet({ message, onClose }: { message: ChatMessage | null
   const [chosen, setChosen] = useState<number[]>([]);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  /** One name for each copy, kept when trying again, so nobody gets it twice. */
+  const copies = useRef(new Map<number, string>());
   useEffect(() => {
     setChosen([]);
     setQuery('');
+    copies.current.clear();
   }, [message]);
   const list = conversations.filter((c) => c.chatId !== message?.chatId && chatTitle(c).toLowerCase().includes(query.trim().toLowerCase()));
   const send = async () => {
@@ -87,7 +91,10 @@ export function ForwardSheet({ message, onClose }: { message: ChatMessage | null
     let problem: unknown = null;
     for (const chatId of chosen) {
       try {
-        await letters.forward(message, chatId);
+        const clientId = copies.current.get(chatId) ?? newClientId(Date.now());
+        copies.current.set(chatId, clientId);
+        await letters.forward(message, chatId, clientId);
+        copies.current.delete(chatId);
       } catch (err) {
         left.push(chatId);
         problem = err;
@@ -208,6 +215,28 @@ export function VotersSheet({ message, info, onClose }: { message: ChatMessage |
           })}
         </View>
       ))}
+    </Sheet>
+  );
+}
+
+/** Who left which reaction. */
+export function ReactorsSheet({ message, info, myId, onClose }: { message: ChatMessage | null; info: ChatInfo; myId: number; onClose: () => void }) {
+  const { t } = useI18n();
+  // Only groups come with their members.
+  const { me } = useSettings();
+  const people = new Map([...(me ? [me] : []), ...(info.partner ? [info.partner] : []), ...info.members.map((m) => m.user)].map((user) => [user.id, user]));
+  const rows = (message?.reactions ?? []).flatMap((r) => (r.userIds ?? []).map((id) => ({ id, emoji: r.emoji })));
+  return (
+    <Sheet visible={message !== null && rows.length > 0} onClose={onClose} title={t('chat.reactions')}>
+      {rows.map(({ id, emoji }) => {
+        const user = people.get(id);
+        return (
+          <ListRow
+            key={id} title={id === myId ? t('common.you') : user ? displayName(user) : t('chat.someone')} style={{ minHeight: 50 }}
+            left={user ? <UserAvatar user={user} size={36} /> : undefined} right={<Text style={{ fontSize: 22 }}>{emoji}</Text>}
+          />
+        );
+      })}
     </Sheet>
   );
 }

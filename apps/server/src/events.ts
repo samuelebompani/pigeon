@@ -99,6 +99,21 @@ export async function emitToChat(chatId: number, event: AnyEvent, excludeUserId?
   sendToUsers(members.filter((uid) => uid !== excludeUserId), event, optsFor(chat));
 }
 
+/** What somebody is doing right now (reading, typing). Not for people with a block between them, who may share a group. */
+export async function emitFromMember(chatId: number, event: AnyEvent, userId: number): Promise<void> {
+  const [chat, members] = await Promise.all([
+    getChatRow(chatId),
+    query<{ user_id: number }>(
+      `SELECT cm.user_id FROM chat_members cm
+        WHERE cm.chat_id = $1 AND cm.left_at IS NULL AND cm.user_id <> $2
+          AND NOT EXISTS (SELECT 1 FROM blocks b
+                WHERE (b.blocker_id = $2 AND b.blocked_id = cm.user_id) OR (b.blocker_id = cm.user_id AND b.blocked_id = $2))`,
+      [chatId, userId],
+    ),
+  ]);
+  if (chat) sendToUsers(members.map((m) => m.user_id), event, optsFor(chat));
+}
+
 // --- Presence -----------------------------------------------------------------
 
 /** People allowed to know when `userId` is around: whoever shares an open chat and is not blocked. */

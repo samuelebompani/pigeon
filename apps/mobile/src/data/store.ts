@@ -4,7 +4,7 @@ import type {
   ChatStateV2, ConversationV2, DeliveryState, HomePayloadV2, MessageV2, NestPayload, UserV2,
 } from '@pigeon/shared';
 import {
-  EMPTY_HOME, isExpired, pendingMessage, replyPreview, sortConversations, toChatMessage, totalUnread,
+  EMPTY_HOME, isExpired, pendingMessage, replyPreview, serverNow, sortConversations, toChatMessage, totalUnread,
   type ChatInfo, type ChatMessage, type Draft, type OutboxEntry, type Presence,
 } from './model';
 
@@ -315,10 +315,15 @@ export class Store {
   /** Replaces a message only where it is already shown. */
   replace(chatId: number, message: MessageV2): void {
     const entry = this.chats.get(chatId);
+    const last = this.getConversation(chatId)?.lastMessage;
+    const old = entry?.server.find((m) => m.id === message.id) ?? (last?.id === message.id ? last : null);
+    if (old && Date.parse(old.updatedAt) > Date.parse(message.updatedAt)) return;
     if (entry?.server.some((m) => m.id === message.id)) this.upsert(chatId, [message], false);
     const pinned = entry?.view.info?.pinned;
     if (pinned?.id === message.id) this.patchInfo(chatId, { pinned: message.deletedAt ? null : message });
     this.updateConversation(chatId, (c) => (c.lastMessage?.id === message.id ? { ...c, lastMessage: message } : c));
+    // Its postcard was taken back: the pigeon turns round at once.
+    if (message.deletedAt && old?.postcard && !old.postcard.landed) this.updateConversation(chatId, (c) => ({ ...c, awayUntil: null }));
   }
 
   removeMessage(chatId: number, messageId: number): void {
@@ -335,12 +340,28 @@ export class Store {
   }
 
   /** Disappearing messages vanish on time even with no connection. */
-  sweepExpired(now: number = Date.now()): void {
+  sweepExpired(now: number = serverNow()): number[] {
+    const changed = new Set<number>();
     for (const [chatId, entry] of this.chats) {
-      if (!entry.server.some((m) => isExpired(m, now))) continue;
+      const gone = entry.server.filter((m) => isExpired(m, now));
+      if (gone.length === 0) continue;
       entry.server = entry.server.filter((m) => !isExpired(m, now));
+      this.requote(entry, gone.map((m) => ({ ...m, content: '', sticker: null, media: null, voice: null, poll: null, deletedAt: m.expiresAt })));
       this.rebuild(chatId, entry);
+      const pinned = entry.view.info?.pinned;
+      if (pinned && gone.some((m) => m.id === pinned.id)) this.patchInfo(chatId, { pinned: null });
+      // The list has its own copy of the last message, with what it quotes.
+      const last = entry.server.at(-1);
+      if (last?.replyTo && gone.some((m) => m.id === last.replyTo?.id)) this.updateConversation(chatId, (c) => (c.lastMessage?.id === last.id ? { ...c, lastMessage: last } : c));
+      changed.add(chatId);
     }
+    for (const { chatId, lastMessage } of this.home.conversations) {
+      if (!lastMessage || !isExpired(lastMessage, now)) continue;
+      const before = this.chats.get(chatId)?.server.at(-1) ?? null;
+      this.updateConversation(chatId, (c) => ({ ...c, lastMessage: before }));
+      changed.add(chatId);
+    }
+    return [...changed];
   }
 
   setPending(chatId: number, entries: OutboxEntry[]): void {
@@ -369,6 +390,8 @@ export class Store {
     const next = toChatMessage(message);
     const old = entry.server.find((m) => m.id === message.id);
     if (!old) return next;
+    // An answer or an undo that comes after newer news.
+    if (Date.parse(old.updatedAt) > Date.parse(next.updatedAt)) return old;
     if (!next.clientId && old.clientId) next.clientId = old.clientId;
     // A row keeps the key it was first shown with, unless it must take over a waiting bubble.
     next.key = next.clientId && entry.pending.some((p) => p.clientId === next.clientId) ? `c${next.clientId}` : old.key;
@@ -400,6 +423,7 @@ export class Store {
       return {
         ...c, lastMessage: message, lastActivity: message.createdAt,
         unread: Math.max(0, c.unread + (isNew ? unreadDelta : 0)),
+        ...(message.postcard && !message.postcard.landed && !message.deletedAt ? { awayUntil: message.postcard.arrivesAt } : {}),
       };
     });
   }

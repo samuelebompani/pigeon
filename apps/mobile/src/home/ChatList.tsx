@@ -71,7 +71,10 @@ export function ChatList({ selectedChatId }: Partial<ListPaneProps>) {
     if (filter === 'archived' && counts.archived === 0) setFilter('all');
   }, [filter, counts.archived]);
 
-  const open = useCallback((chat: ConversationV2) => openChat(router, chat.chatId), [router]);
+  const open = useCallback((chat: ConversationV2) => {
+    if (chat.settings.markedUnread) chats.markRead(chat.chatId); // it may already be open beside the list
+    openChat(router, chat.chatId);
+  }, [router]);
   const openNest = useCallback((chat: ConversationV2) => router.navigate(`/nest/${chat.chatId}` as never), [router]);
   const openMenu = useCallback((chat: ConversationV2, anchor: Target['anchor']) => setTarget({ chat, anchor }), []);
   const pin = useCallback((chat: ConversationV2) => void run('pin', () => chats.pinToTop(chat.chatId, !chat.settings.pinned)), [run]);
@@ -212,7 +215,9 @@ export function ChatList({ selectedChatId }: Partial<ListPaneProps>) {
       <Menu
         visible={target !== null} anchor={target?.anchor} onClose={() => setTarget(null)} title={chat ? chatTitle(chat) : undefined}
         items={chat ? [
-          chat.unread > 0 && { label: t('home.menu.read'), icon: 'checkmark-done', onPress: () => read(chat) },
+          chat.unread > 0 || chat.settings.markedUnread
+            ? { label: t('home.menu.read'), icon: 'checkmark-done', onPress: () => read(chat) }
+            : chat.settings.markedUnread === false && { label: t('home.menu.unread'), icon: 'ellipse', onPress: () => void run('unread', () => chats.markUnread(chat.chatId)) },
           { label: t(chat.settings.pinned ? 'home.menu.unpin' : 'home.menu.pin'), icon: chat.settings.pinned ? 'pin-outline' : 'pin', onPress: () => pin(chat) },
           isMuted(chat.settings)
             ? { label: t('home.menu.unmute'), icon: 'notifications-outline', onPress: () => void run('mute', () => chats.mute(chat.chatId, null)) }

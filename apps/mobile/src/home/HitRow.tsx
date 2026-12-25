@@ -4,6 +4,7 @@ import type { MessageHitV2 } from '@pigeon/shared';
 import { chatTitle, displayName, useSettings } from '../data';
 import { formatListTime } from '../format';
 import { useI18n } from '../i18n';
+import { plainText } from '../chat/text';
 import { messagePreview } from '../message-preview';
 import { ChatAvatar, ListRow, Txt } from '../ui';
 import { snippet } from './logic';
@@ -17,7 +18,7 @@ export const HitRow = React.memo(function HitRow({ hit, query = '', right, onPre
   const { message } = hit;
   const mine = message.userId === me?.id;
   const author = message.authorKind === 'pigeon' ? '' : mine ? `${t('common.you')}: ` : message.author && hit.kind === 'group' ? `${displayName(message.author)}: ` : '';
-  const { head, match, tail } = snippet(messagePreview(message, t), query);
+  const { head, match, tail } = snippet(plainText(messagePreview(message, t)), query);
   return (
     <ListRow
       left={<ChatAvatar chat={hit} size={44} />}

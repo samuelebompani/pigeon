@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { Poll } from '@pigeon/shared';
+import { PipPoster } from '../components/PipPoster';
 import type { ChatMessage } from '../data';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme';
@@ -13,7 +14,8 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
   const poll = message.poll as Poll;
   const { colors } = useTheme();
   const { t } = useI18n();
-  const { actions, canAct, isGroup } = useRoom();
+  const { actions, canAct, isGroup, pigeonName, pigeonStyle, pigeonStage } = useRoom();
+  const [pecking, setPecking] = useState(false);
   // Shown at once; the server's answer brings new `options` and this is forgotten.
   const [guess, setGuess] = useState<{ base: Poll; chosen: number[] } | null>(null);
   const chosen = guess?.base === poll ? guess.chosen : poll.options.flatMap((o, i) => (o.mine ? [i] : []));
@@ -25,6 +27,12 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
   const soft = mine ? colors.onBubbleMineMuted : colors.muted;
   const track = mine ? 'rgba(255,255,255,0.2)' : colors.surface3;
 
+  // Undefined: a server that does not know about it yet.
+  const canPeck = open && pigeonStyle !== null && poll.pigeonPick === null;
+  const peck = () => {
+    setPecking(true);
+    void actions.peck(message).finally(() => setPecking(false));
+  };
   const choose = (index: number) => {
     const next = poll.multiple
       ? (chosen.includes(index) ? chosen.filter((i) => i !== index) : [...chosen, index])
@@ -52,7 +60,7 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
             accessibilityRole={poll.multiple ? 'checkbox' : 'radio'}
             accessibilityState={{ checked: selected, disabled: !open }}
             aria-checked={selected}
-            accessibilityLabel={results ? t('chat.poll.option', { text: option.text, count: votes[i] }) : option.text}
+            accessibilityLabel={[results ? t('chat.poll.option', { text: option.text, count: votes[i] }) : option.text, poll.pigeonPick === i ? t('chat.poll.pecked') : ''].filter(Boolean).join('. ')}
             style={styles.option}
           >
             <Ionicons
@@ -67,10 +75,25 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
               <View style={[styles.track, { backgroundColor: track }]}>
                 <View style={{ height: 6, borderRadius: 3, width: `${results ? (votes[i] / most) * 100 : 0}%`, backgroundColor: mine ? colors.pink : colors.primary }} />
               </View>
+              {poll.pigeonPick === i ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }} testID="poll-pecked">
+                  <PipPoster pose="coo" size={30} style={pigeonStyle} stage={pigeonStage} />
+                  <Txt variant="caption" style={{ color: soft, flexShrink: 1 }}>{t('chat.poll.pecked')}</Txt>
+                </View>
+              ) : null}
             </View>
           </Press>
         );
       })}
+      {canPeck ? (
+        <Press
+          onPress={peck} disabled={pecking} feedback="select" effect="scale" testID="poll-peck"
+          style={[styles.peck, { backgroundColor: track, opacity: pecking ? 0.6 : 1 }]}
+        >
+          <PipPoster pose="coo" size={30} style={pigeonStyle} stage={pigeonStage} />
+          <Txt variant="label" style={{ color: text, flexShrink: 1 }}>{t('chat.poll.peck', { name: pigeonName })}</Txt>
+        </Press>
+      ) : null}
       <Press
         onPress={() => actions.openVoters(message)}
         disabled={!isGroup || poll.totalVoters === 0}
@@ -88,5 +111,6 @@ export function PollBody({ message, mine }: { message: ChatMessage; mine: boolea
 
 const styles = StyleSheet.create({
   option: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
+  peck: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, borderRadius: 20, paddingHorizontal: 12, alignSelf: 'flex-start' },
   track: { height: 6, borderRadius: 3, overflow: 'hidden' },
 });

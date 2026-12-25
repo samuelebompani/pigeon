@@ -8,9 +8,10 @@ import { store } from './data/client';
 import { chatTitle, displayName, isMuted } from './data/model';
 import { useI18n } from './i18n';
 import { isAppVisible } from './lifecycle';
+import { plainText } from './chat/text';
 import { messagePreview } from './message-preview';
 import { getNotifications } from './native-modules';
-import { getCurrentPath, isStarting, openChat, rememberPath } from './navigation';
+import { getCurrentPath, isStarting, openChat, rememberPath, unlessUnsaved } from './navigation';
 import { getPushStatus, syncPushRegistration } from './push';
 import { getActiveFocusChatId, useRealtime } from './realtime';
 import { useSecretChats } from './data';
@@ -69,11 +70,17 @@ export function GlobalNotifier() {
         router.navigate(target as never);
       }
     };
+    /** The server has a problem: only administrators get this one. */
+    const openAdmin = () => {
+      if (isStarting()) rememberPath('/admin', true);
+      else unlessUnsaved(() => { router.dismissTo('/profile' as never); router.navigate('/admin' as never); });
+    };
     if (Platform.OS === 'web') {
       const worker = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
       const onMessage = (event: MessageEvent) => {
         const data = event.data as { type?: string; chatId?: unknown; secret?: boolean } | null;
         if (data?.type === 'pigeon:open-chat' && Number(data.chatId) > 0) openFrom(Number(data.chatId), data.secret || undefined);
+        if (data?.type === 'pigeon:open-admin') openAdmin();
         if (data?.type === 'pigeon:resubscribe') void syncPushRegistration();
       };
       worker?.addEventListener('message', onMessage);
@@ -84,8 +91,8 @@ export function GlobalNotifier() {
     try {
       // With the app open we show our own banner instead of the system one.
       Notifications.setNotificationHandler({
-        handleNotification: async () => ({
-          shouldShowBanner: false, shouldShowList: false, shouldPlaySound: true, shouldSetBadge: false,
+        handleNotification: async ({ request }) => ({
+          shouldShowBanner: Boolean(request.content.data?.admin), shouldShowList: Boolean(request.content.data?.admin), shouldPlaySound: true, shouldSetBadge: false,
         }),
       });
       const open = (response: NotificationResponse | null) => {
@@ -93,9 +100,10 @@ export function GlobalNotifier() {
         if (!request || lastHandled.current === request.identifier) return;
         lastHandled.current = request.identifier;
         // FCM may deliver numbers as text.
-        const data = request.content.data as { chatId?: unknown; secret?: unknown } | null;
+        const data = request.content.data as { chatId?: unknown; secret?: unknown; admin?: unknown } | null;
         const chatId = Number(data?.chatId);
-        if (chatId > 0) openFrom(chatId, Boolean(data?.secret));
+        if (data?.admin) openAdmin();
+        else if (chatId > 0) openFrom(chatId, Boolean(data?.secret));
         // Otherwise the same tap would be handled again after a restart or another login.
         Notifications.clearLastNotificationResponseAsync().catch(() => undefined);
       };
@@ -130,12 +138,14 @@ export function GlobalNotifier() {
     if (message.userId === session.user.id || message.authorKind === 'system') return;
     const isPigeon = message.authorKind === 'pigeon' || message.userId === null;
     if (isPigeon ? !session.user.notifyPigeon : !session.user.notifyMessages) return;
+    // In its nest the pigeon says the same thing with its own bubble.
+    if (isPigeon && isAppVisible() && latest.current.path === `/nest/${event.chatId}`) return;
     const chat = store.getConversation(event.chatId);
     const mentioned = message.mentions?.includes(session.user.id);
     if (chat && (isMuted(chat.settings) || chat.settings.archived) && !mentioned) return;
 
     const author = message.author ? displayName(message.author) : event.sender?.name ?? t('avatar.pigeon');
-    const preview = messagePreview(message, t);
+    const preview = plainText(messagePreview(message, t));
     const title = chat?.group ? chatTitle(chat) : author;
     const body = chat?.group ? `${author}: ${preview}` : preview;
     const open = () => openChat(router, event.chatId);

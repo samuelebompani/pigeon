@@ -7,6 +7,7 @@ import { PostcardArt } from '../../../src/art';
 import { FlyingPip, type FlyingPipHandle } from '../../../src/components/FlyingPip';
 import { Pip } from '../../../src/components/Pip';
 import { displayName, messages as messageActions, useChat, useMessages, useNest, useOnline, useSettings } from '../../../src/data';
+import { formatTime } from '../../../src/format';
 import { useErrorText, useI18n } from '../../../src/i18n';
 import { goBack, returnToChat, toChatList } from '../../../src/navigation';
 import { AwayNotice, EmptyNest } from '../../../src/nest/Adopt';
@@ -136,7 +137,7 @@ export default function PostcardScreen() {
 
   const lands = (() => {
     const at = new Date(now + flight * 1000);
-    const time = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    const time = formatTime(at.toISOString());
     return t(at.getDate() === new Date(now).getDate() ? 'postcard.lands' : 'postcard.landsTomorrow', { time });
   })();
   const { width } = box;

@@ -34,7 +34,8 @@ export type OutboxDeps = {
 
 const PREFIX = 'outbox:';
 const MAX_BUSY_ATTEMPTS = 8;
-const keyOf = (entry: OutboxEntry) => `${PREFIX}${String(entry.seq).padStart(16, '0')}`;
+/** Every new message and every reconnect tries again at once, so attempts alone say nothing about time. */
+const MIN_BUSY_MS = 5 * 60_000;
 
 export class Outbox {
   private entries: OutboxEntry[] = [];
@@ -47,7 +48,17 @@ export class Outbox {
   private warned = false;
   /** Messages whose file could not be copied: after a restart only the text would be left. */
   private fileUnsaved = new Set<string>();
+  /** Messages that were on the disk for certain. Gone from there means sent or cancelled in another tab. */
+  private stored = new Set<string>();
   private ready: Promise<void>;
+
+  /** Where a message found at the start was saved: older versions used shorter keys. */
+  private keys = new Map<string, string>();
+
+  /** Two tabs may write in the same millisecond, so the time alone is not enough. */
+  private keyOf(entry: OutboxEntry): string {
+    return this.keys.get(entry.clientId) ?? `${PREFIX}${String(entry.seq).padStart(16, '0')}:${entry.clientId}`;
+  }
 
   constructor(private deps: OutboxDeps) {
     this.ready = this.restore();
@@ -56,6 +67,7 @@ export class Outbox {
   private async restore(): Promise<void> {
     const rows = await this.deps.db.entries<OutboxEntry>(PREFIX);
     if (this.stopped) return;
+    for (const [key, entry] of rows) this.keys.set(entry.clientId, key);
     const restored = await Promise.all(rows.map(async ([, entry]) => {
       const file = entry.attachment;
       if (!file) return entry;
@@ -68,6 +80,7 @@ export class Outbox {
         },
       };
     }));
+    for (const entry of restored) this.stored.add(entry.clientId);
     // Anything typed while the disk was being read comes after what was already waiting.
     this.entries = [...restored, ...this.entries].sort((a, b) => a.seq - b.seq);
     this.lastSeq = Math.max(this.lastSeq, ...this.entries.map((e) => e.seq), 0);
@@ -134,7 +147,7 @@ export class Outbox {
   async retry(clientId: string): Promise<void> {
     const entry = this.find(clientId);
     if (!entry || entry.state !== 'failed') return;
-    await this.patch(entry, { state: 'sending', errorCode: null, attempts: 0, busy: 0, reuploaded: false });
+    await this.patch(entry, { state: 'sending', errorCode: null, attempts: 0, busy: 0, busySince: undefined, reuploaded: false });
     this.kick();
   }
 
@@ -184,6 +197,13 @@ export class Outbox {
     this.aborts.set(clientId, abort);
     try {
       let entry = this.find(clientId);
+      if (entry && this.stored.has(clientId)) {
+        const row = await this.deps.db.read(this.keyOf(entry));
+        if (row.read && row.value === null) {
+          await this.discard(clientId);
+          return true;
+        }
+      }
       if (entry?.attachment && entry.attachment.mediaId === null) {
         const file = entry.attachment;
         const uri = (await this.deps.files.resolve(file.ref).catch(() => null)) ?? file.uri;
@@ -205,12 +225,16 @@ export class Outbox {
       const entry = this.find(clientId);
       if (!entry || this.stopped) return !this.stopped; // discarded meanwhile
       const error = err instanceof ApiRequestError ? err : new ApiRequestError('common.server', String(err), 0);
-      if (error.status === 401) return false; // the session decides what happens next
+      if (error.status === 401) { // the session decides what happens next, unless another tab has already renewed it
+        this.scheduleRetry();
+        return false;
+      }
       const attempts = entry.attempts + 1;
       const offline = error.status === 0;
       const busy = (entry.busy ?? 0) + (offline ? 0 : 1);
-      if (error.retryable && (offline || busy < MAX_BUSY_ATTEMPTS)) {
-        await this.patch(entry, { attempts, busy }, false);
+      const busySince = offline ? entry.busySince : entry.busySince ?? Date.now();
+      if (error.retryable && (offline || busy < MAX_BUSY_ATTEMPTS || Math.abs(Date.now() - (busySince ?? 0)) < MIN_BUSY_MS)) {
+        await this.patch(entry, { attempts, busy, busySince }, false);
         // Sent at once, nobody needs to know. Having to wait is when an unsaved message can be lost.
         if (this.find(clientId)?.unsaved && !this.warned) {
           this.warned = true;
@@ -259,7 +283,9 @@ export class Outbox {
   private async save(entry: OutboxEntry): Promise<void> {
     if (this.stopped) return;
     const { unsaved: _flag, ...row } = entry;
-    const saved = (await this.deps.db.save(keyOf(entry), row)) && !this.fileUnsaved.has(entry.clientId);
+    const written = await this.deps.db.save(this.keyOf(entry), row);
+    if (written) this.stored.add(entry.clientId);
+    const saved = written && !this.fileUnsaved.has(entry.clientId);
     const current = this.find(entry.clientId);
     if (this.stopped || !current || Boolean(current.unsaved) === !saved) return;
     this.entries = this.entries.map((e) => (e === current ? { ...current, unsaved: !saved } : e));
@@ -270,7 +296,8 @@ export class Outbox {
     const file = this.find(entry.clientId)?.attachment ?? entry.attachment;
     this.entries = this.entries.filter((e) => e.clientId !== entry.clientId);
     this.fileUnsaved.delete(entry.clientId);
-    await this.deps.db.remove(keyOf(entry));
+    this.stored.delete(entry.clientId);
+    await this.deps.db.remove(this.keyOf(entry));
     if (file) {
       await this.deps.files.drop(file.ref).catch(() => undefined);
       if (file.thumbRef) await this.deps.files.drop(file.thumbRef).catch(() => undefined);

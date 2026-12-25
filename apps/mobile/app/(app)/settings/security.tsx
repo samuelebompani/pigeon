@@ -31,15 +31,15 @@ export default function SecurityScreen() {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [status, setStatus] = useState<RecoveryCodesStatus | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<unknown>(null);
   const load = useCallback(async () => {
-    setFailed(false);
+    setFailed(null);
     try {
       const [recovery, devices] = await Promise.all([account.recoveryCodes(), account.sessions()]);
       setStatus(recovery);
       setSessions(devices);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed(error);
     }
   }, []);
   useEffect(() => void load(), [load]);
@@ -108,14 +108,14 @@ export default function SecurityScreen() {
         />
       </Section>
       <Section title={t('profile.sessions')} footer={t('settings.devices.hint')}>
-        {failed ? <ListRow icon="refresh" title={t('common.retry')} subtitle={t('error.common.network')} onPress={() => void load()} />
+        {failed ? <ListRow icon="refresh" title={t('common.retry')} subtitle={errorText(failed)} onPress={() => void load()} />
           : !sessions ? <SkeletonRows count={2} />
             : sessions.map((session) => (
               <ListRow
                 key={session.id} icon={isPhoneAgent(session.userAgent) ? 'phone-portrait-outline' : 'laptop-outline'} title={deviceLabel(session.userAgent) || t('profile.sessionsDevice')}
                 subtitle={session.current ? t('profile.sessionsCurrent') : t('profile.sessionsLastUsed', { when: formatLastSeen(session.lastUsedAt, locale) })}
                 right={session.current ? <Badge label={t('common.online')} tone="green" /> : (
-                  <Button title={t('auth.logout')} accessibilityLabel={`${t('profile.sessionsRevoke')} ${deviceLabel(session.userAgent)}`} size="sm" variant="danger" disabled={busy !== null} onPress={() => void revoke(session)} />
+                  <Button title={t('profile.sessionsRevoke')} accessibilityLabel={`${t('profile.sessionsRevoke')} ${deviceLabel(session.userAgent)}`} size="sm" variant="danger" disabled={busy !== null} onPress={() => void revoke(session)} />
                 )}
               />
             ))}

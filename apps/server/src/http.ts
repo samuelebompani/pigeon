@@ -26,7 +26,10 @@ const cleanString = (_key: string, value: unknown) =>
   typeof value === 'string' ? Buffer.from(value.replaceAll('\0', ''), 'utf8').toString('utf8') : value;
 
 export async function jsonBody(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
-  const text = await c.req.text();
+  // A phone that loses its connection halfway is not an error of the server.
+  const text = await c.req.text().catch(() => {
+    throw badRequest('validation.invalid', 'incomplete body');
+  });
   try {
     return UNSTORABLE.test(text) ? JSON.parse(text, cleanString) : JSON.parse(text);
   } catch {
@@ -54,7 +57,9 @@ export function clientIp(header: string | undefined): string {
 
 /** Names and bios: one line, without control or direction-overriding characters. */
 export function cleanLine(raw: string): string {
-  return raw.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ').replace(/ {2,}/g, ' ').trim();
+  const line = raw.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ').replace(/ {2,}/g, ' ').trim();
+  // Only invisible characters: a name nobody could see.
+  return /[^\p{Cf}\s\u115f\u1160\u2800\u3164]/u.test(line) ? line : '';
 }
 
 /** The chat in the URL, if the caller is in it. v1 apps cannot show a group, so for them it does not exist. */

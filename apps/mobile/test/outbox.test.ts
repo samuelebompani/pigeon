@@ -181,3 +181,55 @@ test('being offline for long does not use up the patience for a busy server', as
   }
   await until(() => s.log.sent.length === 1, 'sent');
 });
+
+test('a server in trouble for a while does not turn messages into failed ones', async () => {
+  let up = false;
+  const s = setup({ post: async (entry) => { if (!up) throw new ApiRequestError('common.server', '', 502); return s.accept(entry); } });
+  for (let i = 0; i < 12; i += 1) {
+    s.box.enqueue(10, { content: `t${i}` });
+    await tick(4);
+  }
+  assert.ok(s.log.last.every((e) => e.state === 'sending'));
+  up = true;
+  s.box.kick();
+  await until(() => s.log.sent.length === 12, 'all sent');
+  assert.deepEqual(s.log.sent, Array.from({ length: 12 }, (_, i) => `t${i}`));
+});
+
+test('a message cancelled in another tab is not sent, one that never reached the disk is', async () => {
+  let up = false;
+  const s = setup({ post: async (entry) => { if (!up) throw offline(); return s.accept(entry); } });
+  s.box.enqueue(10, { content: 'cancelled' });
+  await until(() => s.data.size === 1 && s.log.timers.length === 1);
+  s.data.clear();
+  up = true;
+  s.box.kick();
+  await until(() => s.log.last.length === 0);
+  assert.equal(s.stored.length, 0);
+
+  const full = memoryDb(new Map());
+  const t = setup({ db: { ...full, save: async () => false } });
+  t.box.enqueue(10, { content: 'only in memory' });
+  await until(() => t.log.sent.length === 1, 'sent');
+});
+
+test('two tabs that write in the same millisecond keep both messages; older saved ones are still found', async () => {
+  const data = new Map<string, unknown>();
+  const real = Date.now;
+  const at = real();
+  Date.now = () => at;
+  const dead = { post: async () => { throw offline(); } };
+  try {
+    setup(dead, data).box.enqueue(10, { content: 'one' });
+    setup(dead, data).box.enqueue(10, { content: 'two' });
+    await until(() => data.size === 2, 'both saved');
+  } finally {
+    Date.now = real;
+  }
+  const [[, row]] = [...data];
+  data.set('outbox:0000000000000005', { ...(row as object), clientId: 'old', seq: 5, content: 'older version' });
+  const s = setup({}, data);
+  s.box.kick();
+  await until(() => s.log.sent.length === 3 && data.size === 0, 'all sent and removed');
+  assert.equal(s.log.sent[0], 'older version');
+});

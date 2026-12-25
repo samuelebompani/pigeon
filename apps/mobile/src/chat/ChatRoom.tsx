@@ -29,7 +29,8 @@ import { MessageRow } from './MessageRow';
 import { PigeonStrip } from './PigeonStrip';
 import { RoomContext, useRoom, type Anchor, type Room, type RoomActions } from './room';
 import { buildRows, formatLeft, type Row } from './rows';
-import { ForwardSheet, MessageInfoSheet, MessageMenu, ReactionSheet, ReportSheet, VotersSheet, type ReportTarget } from './sheets';
+import { knowsReactors } from './rows';
+import { ForwardSheet, MessageInfoSheet, MessageMenu, ReactionSheet, ReactorsSheet, ReportSheet, VotersSheet, type ReportTarget } from './sheets';
 import type { MentionTarget } from './text';
 import { Viewer } from './Viewer';
 
@@ -163,15 +164,21 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
 
   // From search or the saved messages.
   const asked = Number(params.msg) || null;
+  const wasAsked = useRef(false);
   useEffect(() => {
-    if (asked) jumpTo(asked);
-  }, [asked, jumpTo]);
+    if (!asked) return;
+    wasAsked.current = true;
+    jumpTo(asked);
+    router.setParams({ msg: undefined }); // the same message may be asked for again
+  }, [asked, jumpTo, router]);
   // Opening a chat with unread messages starts from the first of them.
   const placed = useRef<number | null>(null);
   useEffect(() => {
-    if (divider === null || asked || placed.current === divider || Date.now() - openedAt.current > OPENING_MS) return;
+    if (divider === null || wasAsked.current || placed.current === divider || Date.now() - openedAt.current > OPENING_MS) return;
     if (goTo(divider, false)) placed.current = divider;
-  }, [divider, rows, asked, goTo]);
+  }, [divider, rows, goTo]);
+
+  const farUnread = divider !== null && hasMore && messages.length > 0 && divider < (messages.find((m) => m.id > 0)?.id ?? 0);
 
   // --- Replying and editing -----------------------------------------------------------------------
   const [editing, setEditing] = useState<ChatMessage | null>(null);
@@ -211,6 +218,12 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
   const [forwarding, setForwarding] = useState<ChatMessage | null>(null);
   const [about, setAbout] = useState<ChatMessage | null>(null);
   const [voters, setVoters] = useState<ChatMessage | null>(null);
+  const [reactors, setReactors] = useState<ChatMessage | null>(null);
+  // Closed for good when the last reaction goes, or the next one would open it again.
+  const reacted = reactors !== null && (messages.find((m) => m.id === reactors.id) ?? reactors).reactions.length > 0;
+  useEffect(() => {
+    if (reactors && !reacted) setReactors(null);
+  }, [reactors, reacted]);
   const [report, setReport] = useState<ReportTarget | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
   const [searching, setSearching] = useState(false);
@@ -232,6 +245,8 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
       return false;
     }),
     openVoters: setVoters,
+    openReactors: setReactors,
+    peck: (message) => letters.peckPoll(message).catch((err: unknown) => showToast(errorText(err), { tone: 'error' })),
     openNest,
   }), [attempt, reply, jumpTo, openNest, showToast, errorText]);
 
@@ -262,6 +277,7 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
         onPress: () => attempt(letters.bookmark(message), t(message.bookmarked ? 'chat.unbookmarked' : 'chat.bookmarked')),
       },
       message.poll !== null && mine && !message.poll.closed && { label: t('chat.poll.close'), icon: 'lock-closed-outline', onPress: () => attempt(letters.closePoll(message)) },
+      knowsReactors(message) && { label: t('chat.reactions'), icon: 'happy-outline', onPress: () => setReactors(message) },
       { label: t('chat.info'), icon: 'information-circle-outline', onPress: () => setAbout(message) },
       !mine && message.authorKind === 'user' && {
         label: t('chat.reportMessage'), icon: 'flag-outline',
@@ -385,6 +401,13 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
                   {unseen > 0 ? <View style={styles.count}><Txt variant="caption" color="onPink">{unseen > 99 ? '99+' : unseen}</Txt></View> : null}
                 </Press>
               ) : null}
+              {/* Too many to load at once: the chat opens at the end, and the first of them is one tap away. */}
+              {farUnread && !seeking ? (
+                <Press onPress={() => jumpTo(divider as number)} effect="scale" style={styles.seeking} testID="to-first-unread">
+                  <Ionicons name="chevron-up" size={16} color={styles.downIcon.color} />
+                  <Txt variant="label" color="primaryDeep">{t('chat.toFirstUnread')}</Txt>
+                </Press>
+              ) : null}
               {seeking ? <View style={styles.seeking} pointerEvents="none"><ActivityIndicator size="small" /><Txt variant="caption">{t('chat.seeking')}</Txt></View> : null}
             </View>
             <FlyingPip
@@ -414,6 +437,7 @@ function Conversation({ info, myId }: { info: ChatInfo; myId: number }) {
       <ForwardSheet message={forwarding} onClose={() => setForwarding(null)} />
       <MessageInfoSheet message={about} info={info} onClose={() => setAbout(null)} />
       <VotersSheet message={voters ? messages.find((m) => m.id === voters.id) ?? voters : null} info={info} onClose={() => setVoters(null)} />
+      <ReactorsSheet message={reactors ? messages.find((m) => m.id === reactors.id) ?? reactors : null} info={info} myId={myId} onClose={() => setReactors(null)} />
       <ReportSheet chatId={chatId} target={report} onClose={() => setReport(null)} />
       <Viewer items={pictures} startId={viewing} onClose={() => setViewing(null)} />
       {chatMenu.node}

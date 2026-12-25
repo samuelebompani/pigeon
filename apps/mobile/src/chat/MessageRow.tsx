@@ -12,7 +12,7 @@ import { BubbleBoundary, haptic, IconButton, Press, Txt, UserAvatar } from '../u
 import { Bubble, MenuArea } from './Bubble';
 import { TOUCH } from './pointer';
 import { useRoom } from './room';
-import type { Row } from './rows';
+import { knowsReactors, type Row } from './rows';
 
 const NATIVE = Platform.OS !== 'web';
 
@@ -147,7 +147,8 @@ function Reactions({ message, mine, centered }: { message: ChatMessage; mine: bo
         <Press
           key={r.emoji}
           onPress={canAct ? () => actions.react(message, r.emoji) : undefined}
-          disabled={!canAct}
+          onLongPress={knowsReactors(message) ? () => actions.openReactors(message) : undefined}
+          disabled={!canAct && !knowsReactors(message)}
           feedback="select"
           effect="scale"
           hitSlop={7}

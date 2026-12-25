@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatLastSeen, formatListTime } from './format';
+import { formatDay, formatLastSeen, formatListTime } from './format';
 import { translate } from './i18n/translate';
 
 const at = (daysAgo: number, hour = 9, minute = 5) => {
@@ -26,6 +26,12 @@ test('dates of another year say which one', () => {
   assert.equal(formatListTime(old, 'it'), `24 dic ${year}`);
   assert.equal(formatLastSeen(old, 'en'), `24 Dec ${year}`);
   assert.equal(formatListTime(at(1), 'it'), 'Ieri');
+});
+
+test('the last week has names, then come dates', () => {
+  const name = (n: number) => new Date(at(n)).toLocaleDateString('en', { weekday: 'long' });
+  for (const n of [2, 4, 6]) assert.deepEqual([formatDay(at(n), 'en'), formatListTime(at(n), 'en')], [name(n), name(n)]);
+  assert.match(formatDay(at(7), 'it'), /^\d+ [a-z]{3}/);
 });
 
 test('one vote is not many', () => {

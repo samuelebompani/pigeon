@@ -15,6 +15,8 @@ export async function deleteAccount(user: UserRow): Promise<void> {
   const requests = await query<{ chat_id: number }>('SELECT chat_id FROM pigeon_requests WHERE requested_by = $1', [user.id]);
   for (const { chat_id: chatId } of requests) await releasePendingPigeon(chatId);
   const result = await tx(async (client) => {
+    // Nothing new of theirs (a group, a photo) can appear while the lists below are read.
+    await client.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [user.id]);
     const pairs = await client.query<{ id: number; other: number; kind: string }>(
       `SELECT id, kind, CASE WHEN user_a_id = $1 THEN user_b_id ELSE user_a_id END AS other
          FROM chats WHERE kind <> 'group' AND (user_a_id = $1 OR user_b_id = $1)`,
@@ -25,6 +27,15 @@ export async function deleteAccount(user: UserRow): Promise<void> {
         WHERE c.kind = 'group' AND cm.user_id = $1 ORDER BY c.id`,
       [user.id],
     );
+    // The registry outlives the chats, but the names people gave in there do not.
+    await client.query(
+      `UPDATE pigeon_registry SET name = 'Piccione', updated_at = NOW()
+        WHERE id IN (SELECT p.registry_id FROM pigeons p WHERE p.chat_id = ANY($1::int[]))`,
+      [pairs.rows.map((pair) => pair.id)],
+    );
+    // The slow part, every message of every chat, comes before the groups are locked: whoever writes in one of them
+    // waits from there on, and each one waiting holds a database connection.
+    await client.query('DELETE FROM chats WHERE id = ANY($1::int[])', [pairs.rows.map((pair) => pair.id)]);
     const remaining: number[] = [];
     for (const { id } of groups.rows) {
       const members = await lockGroup(client, id);
@@ -71,12 +82,6 @@ export async function deleteAccount(user: UserRow): Promise<void> {
     const files = await client.query<{ storage_key: string; thumb_key: string | null }>(
       'SELECT storage_key, thumb_key FROM media WHERE user_id = $1',
       [user.id],
-    );
-    // The registry outlives the chats, but the names people gave in there do not.
-    await client.query(
-      `UPDATE pigeon_registry SET name = 'Piccione', updated_at = NOW()
-        WHERE id IN (SELECT p.registry_id FROM pigeons p WHERE p.chat_id = ANY($1::int[]))`,
-      [pairs.rows.map((pair) => pair.id)],
     );
     await endSessions(client, user.id);
     await client.query('DELETE FROM users WHERE id = $1', [user.id]);

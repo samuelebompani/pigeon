@@ -6,7 +6,7 @@ voice notes, reactions, saved messages and pigeons are kept.
 ## Putting this code in your repository
 Version 2 is already on `master`; a newer zip replaces it. In a clean clone of your repository:
 ```bash
-git switch master && git pull && git switch -c pigeon-2-update
+git switch master && git pull && git switch -c pigeon-2-update-3
 git rm -rq .                            # the old files stay in the history
 unzip /path/to/pigeon-2.zip             # the zip has no top folder
 npm ci && npm run typecheck && npm test

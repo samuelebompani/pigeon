@@ -114,6 +114,8 @@ api.onError(async (err, c) => {
   if (err instanceof ApiError) {
     return c.json({ error: { code: err.code, message: err.message } }, err.status as ContentfulStatusCode);
   }
+  // Something it was about has just been deleted by somebody else.
+  if ((err as { code?: string }).code === '23503') return c.json({ error: { code: 'common.gone', message: 'This has just been deleted.' } }, 404);
   console.error('[api] unhandled error:', err);
   return c.json({ error: { code: 'common.server', message: 'Internal server error' } }, 500);
 });

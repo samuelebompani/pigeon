@@ -61,6 +61,7 @@ export type MemberRow = {
   muted_until: Date | null;
   archived: boolean;
   pinned_at: Date | null;
+  marked_unread: boolean;
   delivered_message_id: number;
 };
 
@@ -352,7 +353,7 @@ type MessageRow = {
   expired_at: Date | null;
   author: UserCardRow | null;
   media: Omit<MediaRow, 'user_id' | 'storage_key'> | null;
-  poll: { question: string; options: string[]; multiple: boolean; closed: boolean } | null;
+  poll: { question: string; options: string[]; multiple: boolean; closed: boolean; pick: number | null } | null;
   votes: Array<{ o: number; u: number }> | null;
   pc_design: PostcardDesign | null;
   pc_departs_at: Date;
@@ -391,7 +392,7 @@ SELECT m.id, m.chat_id, m.user_id, m.author_kind, m.client_id, m.system_event, m
          'size_bytes', md.size_bytes, 'duration_ms', md.duration_ms, 'width', md.width, 'height', md.height,
          'file_name', md.file_name, 'thumb_key', md.thumb_key) END AS media,
        CASE WHEN pl.message_id IS NOT NULL THEN json_build_object('question', pl.question, 'options', pl.options,
-         'multiple', pl.multiple, 'closed', pl.closed_at IS NOT NULL) END AS poll,
+         'multiple', pl.multiple, 'closed', pl.closed_at IS NOT NULL, 'pick', pl.pigeon_pick) END AS poll,
        CASE WHEN pl.message_id IS NOT NULL THEN (SELECT json_agg(json_build_object('o', pv.option_index, 'u', pv.user_id)
           ORDER BY pv.user_id) FROM poll_votes pv WHERE pv.message_id = m.id) END AS votes,
        pc.design AS pc_design, pc.departs_at AS pc_departs_at, pc.arrives_at AS pc_arrives_at,
@@ -428,9 +429,10 @@ function aggregateReactions(raw: MessageRow['reactions'], viewerId: number): Rea
     const existing = map.get(item.emoji);
     if (existing) {
       existing.count += 1;
+      existing.userIds?.push(item.userId);
       if (item.userId === viewerId) existing.mine = true;
     } else {
-      map.set(item.emoji, { emoji: item.emoji, count: 1, mine: item.userId === viewerId });
+      map.set(item.emoji, { emoji: item.emoji, count: 1, mine: item.userId === viewerId, userIds: [item.userId] });
     }
   }
   return [...map.values()];
@@ -443,6 +445,7 @@ function mapPoll(row: MessageRow, viewerId: number): MessageV2['poll'] {
     question: row.poll.question,
     multiple: row.poll.multiple,
     closed: row.poll.closed,
+    pigeonPick: row.poll.pick,
     totalVoters: new Set(votes.map((vote) => vote.u)).size,
     options: row.poll.options.map((text, index) => {
       const voterIds = votes.filter((vote) => vote.o === index).map((vote) => vote.u);
@@ -599,11 +602,21 @@ export async function fetchMediaMessages(
   return { messages: rows.slice(0, limit).map((r) => mapMessageRow(r, viewerId)), hasMore: rows.length > limit };
 }
 
+/** Postcards that have landed, newest first. One still in the air is for nobody, not even for who wrote it. */
+export async function fetchPostcards(chatId: number, viewerId: number, beforeId: number, limit = 30): Promise<MessagePage> {
+  const rows = await query<MessageRow>(
+    `${MESSAGE_SELECT}
+      WHERE m.chat_id = $2 AND m.id < $3 AND pc.landed_at IS NOT NULL AND m.deleted_at IS NULL AND ${VISIBLE}
+      ORDER BY m.id DESC LIMIT $4`,
+    [viewerId, chatId, beforeId, limit + 1],
+  );
+  return { messages: rows.slice(0, limit).map((r) => mapMessageRow(r, viewerId)), hasMore: rows.length > limit };
+}
+
 export async function fetchPinnedMessage(chatId: number, viewerId: number): Promise<MessageV2 | null> {
   const row = await one<MessageRow>(
-    `${MESSAGE_SELECT}
-       JOIN chat_pins cp ON cp.message_id = m.id
-      WHERE cp.chat_id = $2 AND ${VISIBLE} AND m.deleted_at IS NULL`,
+    // Not a join: with this many tables Postgres would read every message of the server to find one.
+    `${MESSAGE_SELECT} WHERE m.id = (SELECT message_id FROM chat_pins WHERE chat_id = $2) AND ${VISIBLE} AND m.deleted_at IS NULL`,
     [viewerId, chatId],
   );
   return row ? mapMessageRow(row, viewerId) : null;
@@ -642,7 +655,8 @@ export async function listBookmarks(viewerId: number, v2: boolean): Promise<Mess
   const rows = await query<MessageRow>(
     `${MESSAGE_SELECT} JOIN chats c ON c.id = m.chat_id
        JOIN message_bookmarks b ON b.message_id = m.id AND b.user_id = $1
-      WHERE vm.user_id = $1 AND c.kind = ANY($2::text[]) AND ${VISIBLE} AND m.deleted_at IS NULL
+      WHERE m.id = ANY(ARRAY(SELECT message_id FROM message_bookmarks WHERE user_id = $1))
+        AND vm.user_id = $1 AND c.kind = ANY($2::text[]) AND ${VISIBLE} AND m.deleted_at IS NULL
       ORDER BY b.created_at DESC LIMIT 100`,
     [viewerId, kindsFor(v2)],
   );
@@ -717,11 +731,12 @@ function chatIdentity(row: ChatCardRow, viewerId: number) {
   return { kind: 'direct' as const, partner, group: null };
 }
 
-export function chatSettings(member: Pick<MemberRow, 'muted_until' | 'archived' | 'pinned_at'>): ChatSettings {
+export function chatSettings(member: Pick<MemberRow, 'muted_until' | 'archived' | 'pinned_at' | 'marked_unread'>): ChatSettings {
   return {
     mutedUntil: hasElapsed(member.muted_until, Date.now()) ? null : toIso(member.muted_until),
     archived: member.archived,
     pinned: member.pinned_at !== null,
+    markedUnread: member.marked_unread,
   };
 }
 
@@ -830,11 +845,12 @@ export async function buildChatState({ chat, member, partner }: ChatAccess, meId
 
 // --- Home -------------------------------------------------------------------
 
-type ConversationRow = ChatCardRow & Pick<MemberRow, 'muted_until' | 'archived' | 'pinned_at'> & {
+type ConversationRow = ChatCardRow & Pick<MemberRow, 'muted_until' | 'archived' | 'pinned_at' | 'marked_unread'> & {
   disappearing_seconds: number;
   created_at: Date;
   joined_at: Date;
   last_id: number | null;
+  delivered_message_id: number;
   unread: number;
 };
 
@@ -864,7 +880,7 @@ export async function buildHome(meId: number, v2: boolean, nowMs = Date.now()): 
   const [convRows, requestRows] = await Promise.all([
     query<ConversationRow>(
       `SELECT ${CHAT_CARD_COLUMNS}, c.disappearing_seconds, c.created_at, cm.joined_at,
-              cm.muted_until, cm.archived, cm.pinned_at, last.id AS last_id, unread.n AS unread
+              cm.muted_until, cm.archived, cm.pinned_at, cm.marked_unread, cm.delivered_message_id, last.id AS last_id, unread.n AS unread
          ${CHAT_CARD_FROM}
          LEFT JOIN LATERAL (
            SELECT m.id FROM messages m
@@ -898,14 +914,20 @@ export async function buildHome(meId: number, v2: boolean, nowMs = Date.now()): 
   ]);
 
   const chatIds = convRows.map((row) => row.chat_id);
-  const [messageRows, pigeonRows, pendingRows, receipts] = await Promise.all([
+  const [messageRows, pigeonRows, pendingRows, receipts, flightRows] = await Promise.all([
     query<MessageRow>(`${MESSAGE_SELECT} WHERE m.id = ANY($2::bigint[])`, [meId, convRows.map((row) => row.last_id).filter(Boolean)]),
     query<PigeonRow>('SELECT * FROM pigeons WHERE chat_id = ANY($1::int[])', [chatIds]),
     query<PendingRow>(`${PENDING_SELECT} WHERE r.chat_id = ANY($1::int[])`, [chatIds]),
     v2 ? fetchReceipts(chatIds, meId) : new Map<number, ChatReceipts>(),
+    v2 ? query<{ chat_id: number; until: Date }>(
+      `SELECT m.chat_id, MAX(pc.arrives_at) AS until FROM postcards pc JOIN messages m ON m.id = pc.message_id
+        WHERE pc.landed_at IS NULL AND m.chat_id = ANY($1::int[]) AND m.deleted_at IS NULL AND m.expired_at IS NULL GROUP BY m.chat_id`,
+      [chatIds],
+    ) : [],
   ]);
   const lastMessages = new Map(messageRows.map((row) => [row.chat_id, mapMessageRow(row, meId, nowMs)]));
   const pigeons = new Map(pigeonRows.map((row) => [row.chat_id, row]));
+  const flights = new Map(flightRows.map((row) => [row.chat_id, row.until]));
   const pendingByChat = new Map(pendingRows.map((row) => [row.chat_id, mapPendingRow(row)]));
 
   const conversations = convRows.map((row): ConversationV2 => {
@@ -919,7 +941,7 @@ export async function buildHome(meId: number, v2: boolean, nowMs = Date.now()): 
       pigeon: pigeonPayload(pigeons.get(row.chat_id) ?? null, pendingByChat.get(row.chat_id) ?? null, meId, nowMs),
       disappearingSeconds: row.disappearing_seconds,
       settings: chatSettings(row),
-      ...(v2 ? { receipts: receipts.get(row.chat_id) ?? { readMessageId: 0, deliveredMessageId: 0 } } : {}),
+      ...(v2 ? { receipts: receipts.get(row.chat_id) ?? { readMessageId: 0, deliveredMessageId: 0 }, awayUntil: toIso(flights.get(row.chat_id) ?? null), deliveredId: row.delivered_message_id } : {}),
     };
   });
   conversations.sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));

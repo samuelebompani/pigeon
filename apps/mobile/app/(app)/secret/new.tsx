@@ -81,7 +81,7 @@ export default function NewSecret() {
             <Txt variant="title">{t('secret.newTitle')}</Txt>
             <Txt color="muted">{picked && loaded ? t('secret.newNotContact', { username: picked }) : t('secret.newHint')}</Txt>
             {people.length > 5 ? <SearchField value={query} onChangeText={setQuery} placeholder={t('secret.searchPeople')} /> : null}
-            {loaded && people.length === 0 ? <EmptyState art={<Envelope mood="waiting" />} title={t('secret.newEmpty')} /> : null}
+            {loaded && people.length === 0 ? <EmptyState art={<Envelope mood="waiting" />} title={t('secret.newEmpty')} action={{ title: t('home.new.chat'), icon: 'chatbubble-ellipses-outline', onPress: () => router.navigate('/new-chat' as never) }} /> : null}
             {shown.map((user) => (
               <Press key={user.id} onPress={() => choose(user)} accessibilityLabel={displayName(user)} style={styles.person}>
                 <UserAvatar user={user} size={44} />

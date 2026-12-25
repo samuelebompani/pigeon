@@ -7,6 +7,7 @@ import type { AppEnv } from './auth';
 import { config } from './config';
 import { exec, one, query } from './db';
 import { diskSpace } from './media';
+import { notifyUsers } from './push';
 import { onlineUserIds } from './realtime';
 
 export const SAMPLE_MS = 5 * 60_000;
@@ -93,6 +94,48 @@ export async function runServerSample(): Promise<void> {
     [processorSinceSample(), memoryPercent(), onlineUserIds().size, row.requests, row.errors, p95(answers), row.logins, row.failedLogins, row.signups],
   );
   await exec("DELETE FROM server_samples WHERE at < NOW() - INTERVAL '7 days'");
+  await tellAdmins((await buildServerStatus()).problems);
+}
+
+// --- Telling the administrators ------------------------------------------------------------------------------------
+
+const QUIET_MS = 12 * 3600_000;
+const ALERTS: Record<ServerProblem['code'], [it: string, en: string]> = {
+  disk: ['Il disco si sta riempiendo.', 'The disk is filling up.'],
+  memory: ['La memoria della macchina è quasi piena.', 'The machine’s memory is almost full.'],
+  app: ['Pigeon usa quasi tutta la memoria che può avere.', 'Pigeon is using almost all the memory it may have.'],
+  cpu: ['Il processore lavora al massimo da un quarto d’ora.', 'The processor has been at its limit for a quarter of an hour.'],
+  database: ['Il database risponde lentamente.', 'The database is slow to answer.'],
+  slow: ['Le risposte del server sono lente.', 'The server is slow to answer.'],
+  errors: ['Ci sono stati errori nell’ultima ora.', 'There were errors in the last hour.'],
+  logins: ['Molti accessi falliti nell’ultima ora.', 'Many failed logins in the last hour.'],
+};
+let previous = new Map<string, ServerProblem['level']>();
+const told = new Map<string, { level: ServerProblem['level']; at: number }>();
+
+/** What to say now: only problems seen twice in a row, each once in twelve hours, and again if it gets worse. */
+export function newAlerts(problems: ServerProblem[], nowMs: number): ServerProblem[] {
+  const fresh = problems.filter(({ code, level }) => {
+    if (!previous.has(code)) return false;
+    const last = told.get(code);
+    return !last || nowMs - last.at > QUIET_MS || (level === 'bad' && last.level === 'warn');
+  });
+  previous = new Map(problems.map((p) => [p.code, p.level]));
+  for (const { code, level } of fresh) told.set(code, { level, at: nowMs });
+  return fresh;
+}
+
+async function tellAdmins(problems: ServerProblem[]): Promise<void> {
+  const alerts = newAlerts(problems, Date.now());
+  if (alerts.length === 0) return;
+  const admins = await query<{ id: number; locale: string }>('SELECT id, locale FROM users WHERE is_admin');
+  await notifyUsers(new Map(admins.map(({ id, locale }) => {
+    const it = locale === 'it';
+    return [id, {
+      title: it ? 'Pigeon: controlla il server' : 'Pigeon: check the server',
+      body: alerts.map((p) => ALERTS[p.code][it ? 0 : 1]).join(' '), data: { admin: true },
+    }];
+  })), null);
 }
 
 // --- The page --------------------------------------------------------------------------------------------------

@@ -27,9 +27,26 @@ function webState(role: PressableProps['accessibilityRole'], state: PressablePro
   };
 }
 
+/**
+ * Mobile browsers: a long press opens a menu under the finger, and lifting it would tap whatever is there now.
+ * This drops the tap that ends the press.
+ */
+function swallowTap(): void {
+  const done = () => {
+    document.removeEventListener('touchend', stop, true);
+    document.removeEventListener('touchcancel', done, true);
+  };
+  const stop = (event: Event) => {
+    if (event.cancelable) event.preventDefault();
+    done();
+  };
+  document.addEventListener('touchend', stop, { capture: true, passive: false });
+  document.addEventListener('touchcancel', done, true);
+}
+
 /** Every tappable thing goes through here, so press, hover and focus behave the same everywhere. */
 export function Press({
-  children, style, feedback = null, effect = 'dim', disabled, onPress, accessibilityRole = 'button', ...rest
+  children, style, feedback = null, effect = 'dim', disabled, onPress, onLongPress, accessibilityRole = 'button', ...rest
 }: PressProps) {
   const { colors } = useTheme();
   return (
@@ -38,6 +55,10 @@ export function Press({
       disabled={disabled}
       {...webState(accessibilityRole, rest.accessibilityState)}
       {...rest}
+      onLongPress={onLongPress && Platform.OS === 'web' ? (event) => {
+        if ('touches' in event.nativeEvent) swallowTap();
+        onLongPress(event);
+      } : onLongPress}
       onPress={onPress ? (event) => {
         if (feedback) haptic(feedback);
         onPress(event);

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { type Postcard, souvenirName } from '@pigeon/shared';
+import { type MessageV2, type Postcard, souvenirName } from '@pigeon/shared';
 import { PostcardArt, SouvenirArt } from '../art';
 import { PipPoster } from '../components/PipPoster';
 import { displayName, type ChatMessage } from '../data';
@@ -42,6 +42,10 @@ function rememberOpened(id: number): void {
   opened.add(id);
   void storage.set(OPENED_KEY, [...opened].slice(-200).join(','));
 }
+
+/** Old cards are simply open. A fresh one for me waits face down until I turn it. */
+export const isFaceDown = (message: MessageV2, mine: boolean): boolean =>
+  !mine && !opened.has(message.id) && Date.now() - Date.parse(message.updatedAt) < 3 * 86400_000;
 
 export function PostcardBody({ message, mine, width }: { message: ChatMessage; mine: boolean; width: number }) {
   const card = message.postcard as Postcard;
@@ -95,8 +99,7 @@ function Landed({ message, card, mine, width }: { message: ChatMessage; card: Po
   const { t, locale } = useI18n();
   const { pigeonName, pigeonStyle, actions } = useRoom();
   const reduced = useReducedMotion();
-  // Old cards are simply open. A fresh one for me waits face down until I turn it.
-  const fresh = !mine && !opened.has(message.id) && Date.now() - Date.parse(message.updatedAt) < 3 * 86400_000;
+  const fresh = isFaceDown(message, mine);
   const [isOpen, setOpen] = useState(!fresh);
   const flip = useRef(new Animated.Value(fresh ? 0 : 1)).current;
   const open = () => {

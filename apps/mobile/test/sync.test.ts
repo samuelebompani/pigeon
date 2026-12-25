@@ -13,10 +13,11 @@ afterEach(async () => { for (const s of running.splice(0)) await s.stop(false); 
 /** One device talking to one chat (id 10) on a fake server. */
 type Options = { readable?: boolean; mark?: { set: boolean } };
 function device(data = new Map<string, unknown>(), { readable = true, mark }: Options = {}) {
-  const srv = { online: true, messages: range(1, 5), calls: [] as string[], vaultCleared: 0, wipeOrder: [] as string[], focus: null as number | null, delay: 0, late: null as MessageV2 | null };
+  const srv = { online: true, messages: range(1, 5), calls: [] as string[], vaultCleared: 0, wipeOrder: [] as string[], focus: null as number | null, lose: 0, delay: 0, late: null as MessageV2 | null };
   const request = async (path: string, opts: { method?: string; body?: Record<string, unknown> } = {}) => {
     srv.calls.push(`${opts.method ?? 'GET'} ${path}`);
     await tick(srv.delay || 1);
+    if (srv.lose > 0 && !opts.method) { srv.lose -= 1; throw new ApiRequestError('common.timeout', '', 0); }
     if (!srv.online) throw new ApiRequestError('common.network', '', 0);
     const last = srv.messages.at(-1);
     if (path === '/api/home') return home([conversation(10, { lastMessage: last ?? null })]);
@@ -48,7 +49,7 @@ function device(data = new Map<string, unknown>(), { readable = true, mark }: Op
     ...(mark ? { wipe: { begin: async () => { mark.set = true; }, pending: async () => mark.set, done: async () => { mark.set = false; } } } : {}),
     files: noFiles, store, realtime: { getActiveFocus: () => srv.focus },
     beforeWipe: async () => { srv.wipeOrder.push('secret'); },
-    vault: { clear: async () => { srv.vaultCleared += 1; srv.wipeOrder.push('vault'); } }, buildForm: async () => new FormData(), saveDelayMs: 1,
+    vault: { clear: async () => { srv.vaultCleared += 1; srv.wipeOrder.push('vault'); } }, buildForm: async () => new FormData(), saveDelayMs: 1, retryMs: 2,
   });
   running.push(sync);
   const push = (m: MessageV2) => {
@@ -301,4 +302,132 @@ test('a message sent while a chat is loading for the first time is not lost to a
   d.srv.late = message(6); // after the server has read its page, before the answer and the socket
   d.sync.handle({ type: 'ws:connected' });
   await until(() => d.ids().includes(6), 'caught up');
+});
+
+test('a chat marked as unread is cleared by reading it, even with nothing new', async () => {
+  const d = device();
+  await d.sync.start(ME);
+  await until(() => d.store.getConversation(10) !== null);
+  await d.sync.loadChat(10);
+  d.sync.markRead(10);
+  const settings = { mutedUntil: null, archived: false, pinned: true, markedUnread: true };
+  d.store.updateConversation(10, (c) => ({ ...c, settings }));
+  d.srv.calls.length = 0;
+  d.sync.markRead(10);
+  assert.deepEqual(d.store.getConversation(10)?.settings, { ...settings, markedUnread: false });
+  d.sync.markRead(10);
+  await tick(5);
+  assert.deepEqual(d.srv.calls, ['PATCH /api/chats/10/settings']);
+});
+
+test('a chat marked as unread and opened offline is cleared on the server once back', async () => {
+  const d = await opened();
+  d.sync.markRead(10);
+  await tick(5);
+  const settings = { mutedUntil: null, archived: false, pinned: false, markedUnread: true };
+  d.store.updateConversation(10, (c) => ({ ...c, settings }));
+  d.srv.online = false;
+  d.sync.markRead(10);
+  await tick(5);
+  d.srv.calls.length = 0;
+  d.srv.online = true;
+  d.sync.handle({ type: 'ws:disconnected' });
+  d.sync.handle({ type: 'ws:connected' });
+  await tick(10);
+  assert.equal(d.srv.calls.filter((call) => call.startsWith('PATCH')).length, 1);
+  d.sync.handle({ type: 'ws:connected' });
+  await tick(10);
+  assert.equal(d.srv.calls.filter((call) => call.startsWith('PATCH')).length, 1, 'only once');
+});
+
+test('the line of new messages does not come back after everything was read', async () => {
+  const d = await opened();
+  d.store.patchChat(10, { firstUnreadId: 3 });
+  d.sync.markRead(10);
+  assert.equal(d.store.getChat(10).firstUnreadId, 3, 'it stays while the chat is open');
+  d.close();
+  assert.equal(d.store.getChat(10).firstUnreadId, null);
+});
+
+test('a flying postcard that is deleted brings the pigeon home in the list', async () => {
+  const d = await opened();
+  const arrivesAt = new Date(Date.now() + 600_000).toISOString();
+  const flying = message(6, { postcard: { design: 'sea', arrivesAt, landed: false } as never });
+  d.push(flying);
+  await tick(5);
+  d.store.updateConversation(10, (c) => ({ ...c, awayUntil: arrivesAt }));
+  d.sync.handle({ type: 'message:updated', chatId: 10, message: { ...flying, postcard: null, deletedAt: arrivesAt } } as never);
+  assert.equal(d.store.getConversation(10)?.awayUntil, null);
+});
+
+test('saved pages that break the app can be thrown away, without losing messages to send or drafts', async () => {
+  const d = await opened();
+  d.sync.setDraft(10, { text: 'a metà' } as never);
+  d.srv.online = false;
+  d.sync.send(10, { content: 'da spedire' } as never);
+  await until(() => [...d.data.keys()].some((key) => key.startsWith('outbox')) && d.data.has('draft:10') && d.data.has('home') && d.data.has('chat:10'), 'saved');
+  await d.sync.forgetPages();
+  d.sync.handle({ type: 'message:new', chatId: 10, message: message(99) } as never);
+  await tick(20);
+  const left = [...d.data.keys()].map((key) => key.split(':')[0]).sort();
+  assert.deepEqual([...new Set(left)], ['draft', 'outbox', 'owner']);
+});
+
+test('an answer lost while the socket stays up is asked for again', async () => {
+  const d = await opened();
+  d.srv.messages.push(message(6));
+  d.srv.lose = 3;
+  d.sync.handle({ type: 'ws:connected' });
+  await until(() => d.ids().includes(6) && d.store.getConversation(10)?.lastMessage?.id === 6, 'caught up');
+});
+
+test('an undo that comes late does not bring back an old text', async () => {
+  const d = await opened();
+  const at = (ms: number, content: string) => message(5, { content, updatedAt: new Date(1_800_000_000_000 + ms).toISOString() } as never);
+  d.sync.handle({ type: 'message:updated', chatId: 10, message: at(1000, 'nuovo') } as never);
+  d.store.replace(10, at(0, 'vecchio'));
+  assert.equal(d.store.getMessages(10).at(-1)?.content, 'nuovo');
+  assert.equal(d.store.getConversation(10)?.lastMessage?.content, 'nuovo');
+});
+
+test('a message that disappears leaves no text in quotes, in the list or on the disk', async () => {
+  const d = await opened();
+  d.push(message(6, { content: 'segreto', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+  d.push(message(7, { replyTo: { id: 6, content: 'segreto' } as never }));
+  await until(() => JSON.stringify(d.data.get('chat:10') ?? '').includes('segreto'), 'saved');
+  d.srv.messages = d.srv.messages.filter((m) => m.id < 6);
+  const real = Date.now;
+  Date.now = () => real() + 61_000;
+  try {
+    await until(() => !JSON.stringify([d.store.getMessages(10), d.store.getHome(), ...d.data.values()]).includes('segreto'), 'gone', 1200);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('a phone with the wrong time still shows disappearing messages', async () => {
+  const { isExpired, setServerTime } = await import('../src/data/model');
+  const d = await opened();
+  try {
+    d.sync.handle({ type: 'hello', userId: 1, now: Date.now() - 3600_000 } as never);
+    const inFiveMinutes = { expiresAt: new Date(Date.now() - 3600_000 + 300_000).toISOString() };
+    assert.equal(isExpired(inFiveMinutes), false);
+  } finally {
+    setServerTime(Date.now());
+  }
+});
+
+test('what the server already has as delivered is not confirmed again at every start', async () => {
+  const calls = async (deliveredId?: number) => {
+    const d = device();
+    const real = d.store.applyHome.bind(d.store);
+    d.store.applyHome = (h, ...rest) => { for (const c of h.conversations) Object.assign(c, { unread: 2, deliveredId }); real(h, ...rest); };
+    await d.sync.start(ME);
+    await until(() => d.store.getHome().loaded);
+    await tick(450);
+    return d.srv.calls.filter((call) => call.endsWith('/delivered')).length;
+  };
+  assert.equal(await calls(5), 0);
+  assert.equal(await calls(4), 1);
+  assert.equal(await calls(undefined), 1, 'an older server does not say');
 });
